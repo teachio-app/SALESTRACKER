@@ -1,5 +1,7 @@
 import { ParsedSale } from "./parsers";
 import type { ViagogoPayment } from "./parsers/viagogoPayment";
+import type { SeatiksPayout } from "./parsers/seatiksPayout";
+import type { PayoutPlan } from "./payouts";
 import { venueWithCountry } from "./venueCountry";
 import type { SneakerSale } from "./parsers/sneakers";
 
@@ -242,6 +244,47 @@ export async function notifyPayment(payment: ViagogoPayment, markedPaid = 0): Pr
   };
 
   await post(url, { ...mention(), embeds: [embed] });
+}
+
+// ── Seatiks payout ────────────────────────────────────────────────────
+// Same channel as viagogo payouts. Seatiks credits a wallet, in each sale's own
+// currency, so the headline carries every currency rather than one total.
+const CURRENCY_SIGN: Record<string, string> = { EUR: "€", USD: "$", GBP: "£" };
+function cash(amount: number, currency: string): string {
+  const v = amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return CURRENCY_SIGN[currency] ? `${CURRENCY_SIGN[currency]}${v}` : `${v} ${currency}`;
+}
+
+export function seatiksPayoutPayload(payout: SeatiksPayout, plan: PayoutPlan) {
+  const matched = new Map(plan.matches.map((m) => [m.item.code, m]));
+  const lines = payout.items.map((it) => {
+    const m = matched.get(it.code);
+    const mark = !m ? " — not found in the tracker" : m.alreadyPaid ? " · was already paid" : " ✓";
+    return `• ${oneLine(it.eventName ?? "—")} — ${cash(it.amount, it.currency)}${it.qty ? ` (${it.qty})` : ""} · \`${it.code}\`${mark}`;
+  });
+  const marked = plan.matches.filter((m) => !m.alreadyPaid).length;
+  const embed = {
+    title: clamp(`💸 Seatiks wallet credited — ${payout.totals.map((t) => `+${cash(t.amount, t.currency)}`).join(" · ")}`, 256),
+    color: 0x3987e5,
+    description: clamp(lines.join("\n"), 4096) || undefined,
+    fields: [
+      ...(payout.creditedOn ? [{ name: "Credited", value: payout.creditedOn, inline: true }] : []),
+      { name: "Sales", value: String(payout.items.length), inline: true },
+      ...(marked > 0 ? [{ name: "Auto-marked paid", value: `${marked} sale${marked === 1 ? "" : "s"} ✓`, inline: true }] : []),
+      ...(plan.unmatched.length > 0
+        ? [{ name: "Not matched", value: clamp(`${plan.unmatched.length} — mark ${plan.unmatched.length === 1 ? "it" : "them"} paid by hand`, 1024), inline: false }]
+        : []),
+    ],
+    footer: { text: "Seatiks · in your wallet now — withdraw to a payout account in the same currency" },
+    timestamp: new Date().toISOString(),
+  };
+  return { ...mention(), embeds: [embed] };
+}
+
+export async function notifySeatiksPayout(payout: SeatiksPayout, plan: PayoutPlan): Promise<void> {
+  const url = process.env.DISCORD_PAYMENT_WEBHOOK_URL;
+  if (!url) return;
+  await post(url, seatiksPayoutPayload(payout, plan));
 }
 
 // ── Sneaker sale alert (standalone module) ────────────────────────────

@@ -8,3 +8,6 @@ node_modules
 tsconfig.tsbuildinfo
 
 .vercel
+
+# one-off local scripts and mail dumps
+scripts/.tmp/

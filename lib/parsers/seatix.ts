@@ -85,16 +85,22 @@ export const parseSeatix: Parser = (email: RawEmail): ParsedSale | null => {
   const payout = parseAmount(payoutStr);
   const faceValue = parseAmount(faceStr);
 
-  // No stable order # in this layout — build a dedupe key from event+date+seat.
+  // The dedupe key stays event+date+seat, as it always was — changing it would
+  // re-import every sale already recorded under the old key.
   const dedupeSeed = `${eventName ?? ""}|${rawDate ?? ""}|${section ?? ""}|${row ?? ""}|${seats ?? ""}`;
   const externalId = `seatix:${hash(dedupeSeed)}`;
 
   if (!eventName || payout == null) return null;
 
+  // The sale code is in the subject, "Sale confirmation #5865F799", and nowhere
+  // in the body. It is what Seatiks' "Your wallet has been credited" mail lists
+  // against each payout, so it is kept as the order ref to match payouts by.
+  const orderRef = email.subject?.match(/#\s*([A-Z0-9]{6,12})\b/i)?.[1]?.toUpperCase() ?? null;
+
   return {
     source: "seatix",
     externalId,
-    orderRef: null,
+    orderRef,
     eventName,
     eventDate: parseSeatixDate(rawDate),
     location: venue,

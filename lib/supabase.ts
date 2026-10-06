@@ -74,6 +74,8 @@ export type SaleFill = {
   at?: string | null;   // sale date (ISO)
   ext?: string;         // poller dedup key
   source?: string;
+  ref?: string | null;  // the platform's sale code, e.g. Seatiks "5865F799" — what payouts list
+  paid?: boolean;       // this sale's payout has landed (a row is paid when all its sales are)
 };
 
 /** Roll a fills list up into the row aggregates. */

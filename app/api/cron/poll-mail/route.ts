@@ -3,7 +3,9 @@ import { fetchNewEmails } from "@/lib/mail";
 import { processEmail, type ParsedSale } from "@/lib/parsers";
 import { isViagogoPayment, parseViagogoPayment } from "@/lib/parsers/viagogoPayment";
 import { supabaseAdmin, saleTotals, type SaleFill, type Ticket } from "@/lib/supabase";
-import { notifyDiscord, notifyPayment, notifyUnparsedSale } from "@/lib/discord";
+import { notifyDiscord, notifyPayment, notifySeatiksPayout, notifyUnparsedSale } from "@/lib/discord";
+import { isSeatiksPayout, parseSeatiksPayout } from "@/lib/parsers/seatiksPayout";
+import { planSeatiksPayout, type PayoutRow } from "@/lib/payouts";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -47,7 +49,12 @@ async function findMatch(db: Db, sale: ParsedSale): Promise<MatchResult> {
 
 /** Build the fill for a parsed sale. */
 function fillFrom(sale: ParsedSale, at: string): SaleFill {
-  return { qty: sale.qty, amount: sale.sellPrice, at, ext: sale.externalId, source: sale.source };
+  return {
+    qty: sale.qty, amount: sale.sellPrice, at, ext: sale.externalId, source: sale.source,
+    // The sale's own code, kept on the fill too: on a purchase that sells in
+    // several fills the row's order_ref can hold only one of them.
+    ...(sale.orderRef ? { ref: sale.orderRef } : {}),
+  };
 }
 
 export async function GET(req: Request) {
@@ -62,6 +69,27 @@ export async function GET(req: Request) {
   let failed = false;
 
   for (const email of emails) {
+    // Seatiks "Your wallet has been credited" → no ticket row; tick "Paid" on
+    // the sales it lists (by sale code, else by event + qty + amount) and post
+    // it to the payments channel. See lib/payouts.ts.
+    if (isSeatiksPayout(email)) {
+      const payout = parseSeatiksPayout(email);
+      if (!payout) { stats.skipped++; continue; }
+      const { data: open, error: readErr } = await db
+        .from("tickets")
+        .select("id,event_name,source,order_ref,qty_sold,sell_price,currency,paid_out,sold_at,sales")
+        .gt("qty_sold", 0);
+      if (readErr) { console.error("Payout read failed:", readErr); failed = true; continue; }
+      const plan = planSeatiksPayout(payout.items, (open ?? []) as PayoutRow[]);
+      for (const u of plan.updates) {
+        const { error } = await db.from("tickets").update({ paid_out: u.paid_out, sales: u.sales }).eq("id", u.id);
+        if (error) { console.error("Payout update failed:", error); failed = true; }
+      }
+      await notifySeatiksPayout(payout, plan);
+      stats.paid++;
+      continue;
+    }
+
     // Viagogo payout email → no ticket row, but tick "Paid" on the sales it
     // covers (match by viagogo Order ID = the row's order_ref) and notify.
     if (isViagogoPayment(email)) {
