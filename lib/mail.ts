@@ -116,11 +116,14 @@ export function advanceWatermark(rangeTop: number, highestUidSeen: number): numb
 
 async function readWatermark(key: string): Promise<Watermark | null> {
   const db = supabaseAdmin();
-  const { data } = await db
+  const { data, error } = await db
     .from("poll_state")
     .select("uid_validity,last_uid")
     .eq("mailbox", key)
     .maybeSingle();
+  // A failed read is NOT "no row": treating it as one would take the first-run
+  // branch and force the mark to the top, stepping over unread mail.
+  if (error) throw new Error(`poll_state read failed: ${error.message}`);
   return data ?? null;
 }
 
@@ -195,6 +198,12 @@ export type FetchOptions = {
    * every sale, so that module narrows it by subject.
    */
   filter?: (env: Envelope) => boolean;
+  /**
+   * Never ask the server to SEARCH; list every envelope instead, FRESH_TAIL at
+   * a time. For a quiet mailbox, where listing is cheap and the server's
+   * matching (Gmail's is word-based, not substring) is a risk with no upside.
+   */
+  listOnly?: boolean;
 };
 
 export async function fetchNewEmails(opts: FetchOptions = {}): Promise<FetchResult> {
@@ -208,6 +217,10 @@ export async function fetchNewEmails(opts: FetchOptions = {}): Promise<FetchResu
     secure: true,
     auth: { user: account.user, pass: account.pass },
     logger: false,
+    // A hung server must fail the run, not eat the caller's 30s.
+    connectionTimeout: 10_000,
+    greetingTimeout: 8_000,
+    socketTimeout: 20_000,
   });
 
   const emails: RawEmail[] = [];
@@ -260,7 +273,7 @@ export async function fetchNewEmails(opts: FetchOptions = {}): Promise<FetchResu
       return { emails: [], commit: async () => {}, info: "no new mail" };
     }
 
-    const windowTop = Math.min(uidNext - 1, mark.last_uid + ENVELOPE_WINDOW);
+    let windowTop = Math.min(uidNext - 1, mark.last_uid + (opts.listOnly ? FRESH_TAIL : ENVELOPE_WINDOW));
     highestSeen = mark.last_uid;
 
     // ── Phase 1: ask the SERVER which messages could matter ──────────
@@ -297,18 +310,24 @@ export async function fetchNewEmails(opts: FetchOptions = {}): Promise<FetchResu
     // 160,000-message mailbox tractable, while the TAIL — the newest messages,
     // the ones that matter most — is read envelope by envelope, where nothing
     // can be missing because the messages are listed rather than matched.
-    const tailFrom = Math.max(from, windowTop - FRESH_TAIL + 1);
+    let tailFrom = Math.max(from, windowTop - FRESH_TAIL + 1);
     let hits: number[] = [];
     if (tailFrom > from) {
       try {
-        hits = ((await client.search(
+        // imapflow answers a refused SEARCH with `false`, not a throw.
+        const res = await client.search(
           { uid: `${from}:${tailFrom - 1}`, or: SEARCH_TERMS } as Parameters<typeof client.search>[0],
           { uid: true }
-        )) ?? []) as number[];
+        );
+        if (!Array.isArray(res)) throw new Error("SEARCH refused by the server");
+        hits = res as number[];
       } catch (e) {
-        // A server that dislikes the query must not stall the poller forever.
-        // Nothing is skipped: the watermark can't pass what wasn't examined.
-        console.error("IMAP search failed:", e);
+        // A server that dislikes the query must not stall the poller forever —
+        // and must not let the watermark step over what it never examined. So
+        // fall back to LISTING one tail's worth from the watermark on.
+        console.error("IMAP search failed, listing instead:", e);
+        windowTop = Math.min(windowTop, mark.last_uid + FRESH_TAIL);
+        tailFrom = from;
         hits = [];
       }
     }

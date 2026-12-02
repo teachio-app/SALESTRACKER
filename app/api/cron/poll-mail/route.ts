@@ -73,9 +73,21 @@ export async function GET(req: Request) {
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 503 });
   }
-  const { emails, commit, info } = await fetchNewEmails({
-    account: sales.account, stateKey: stateKeyFor("INBOX", sales),
-  });
+  let fetched;
+  try {
+    fetched = await fetchNewEmails({
+      account: sales.account, stateKey: stateKeyFor("INBOX", sales),
+      listOnly: sales.source === "SALES_IMAP",
+    });
+  } catch (e) {
+    // e.g. a revoked app password — say so, and which mailbox, not a bare 500.
+    const err = e as { responseText?: string; message?: string };
+    return NextResponse.json(
+      { mailbox: sales.account.user, error: err.responseText || err.message || String(e) },
+      { status: 502 }
+    );
+  }
+  const { emails, commit, info } = fetched;
   const db = supabaseAdmin();
   const stats = {
     mailbox: sales.account.user, processed: emails.length, matched: 0, review: 0, duplicate: 0, paid: 0, skipped: 0, info,

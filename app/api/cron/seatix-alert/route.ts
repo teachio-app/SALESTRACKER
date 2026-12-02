@@ -99,9 +99,20 @@ export async function GET(req: Request) {
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 503 });
   }
-  const { emails, commit, info } = await fetchNewEmails({
-    account: sales.account, stateKey: stateKeyFor(STATE_KEY, sales), maxPerRun: MAX_PER_RUN,
-  });
+  let fetched;
+  try {
+    fetched = await fetchNewEmails({
+      account: sales.account, stateKey: stateKeyFor(STATE_KEY, sales), maxPerRun: MAX_PER_RUN,
+      listOnly: sales.source === "SALES_IMAP",
+    });
+  } catch (e) {
+    const err = e as { responseText?: string; message?: string };
+    return NextResponse.json(
+      { mailbox: sales.account.user, error: err.responseText || err.message || String(e) },
+      { status: 502 }
+    );
+  }
+  const { emails, commit, info } = fetched;
 
   const stats = {
     mailbox: sales.account.user, read: emails.length, seatix: 0, notified: 0, duplicate: 0, dedupe: "alert_log", info,

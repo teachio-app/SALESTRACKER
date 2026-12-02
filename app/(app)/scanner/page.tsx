@@ -270,7 +270,7 @@ export default function ScannerPage() {
         <h1>Scanner</h1>
       </div>
       <div className="chart-notice" style={{ marginBottom: 12 }}>
-        Search the whole mailbox for anything — set a <strong>Subject</strong> and/or <strong>body phrases</strong>,
+        Search the whole Zoho catch-all mailbox for anything (viagogo/Seatix sale mail now arrives in the Gmail sales inbox, not here) — set a <strong>Subject</strong> and/or <strong>body phrases</strong>,
         optionally pick folders and a date, then <strong>Scan</strong>. Read-only (nothing gets marked read). A Subject
         filter makes it much faster; big scans run in chunks and you can <strong>Stop</strong> anytime.
       </div>
