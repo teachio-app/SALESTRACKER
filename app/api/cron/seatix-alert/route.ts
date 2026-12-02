@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { fetchNewEmails } from "@/lib/mail";
+import { salesAccount, stateKeyFor } from "@/lib/mailAccount";
 import { parseSeatix } from "@/lib/parsers/seatix";
 import { notifySeatixSale, seatixAlertPayload } from "@/lib/discord";
 import { claimAlert, releaseAlert, isMissingTable } from "@/lib/alertLog";
@@ -90,10 +91,20 @@ export async function GET(req: Request) {
     });
   }
 
-  const { emails, commit, info } = await fetchNewEmails({ stateKey: STATE_KEY, maxPerRun: MAX_PER_RUN });
+  // Same mailbox as the sale poller (SALES_IMAP_*, else the catch-all), but its
+  // own watermark row — see lib/mailAccount.ts.
+  let sales;
+  try {
+    sales = salesAccount();
+  } catch (e) {
+    return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 503 });
+  }
+  const { emails, commit, info } = await fetchNewEmails({
+    account: sales.account, stateKey: stateKeyFor(STATE_KEY, sales), maxPerRun: MAX_PER_RUN,
+  });
 
   const stats = {
-    read: emails.length, seatix: 0, notified: 0, duplicate: 0, dedupe: "alert_log", info,
+    mailbox: sales.account.user, read: emails.length, seatix: 0, notified: 0, duplicate: 0, dedupe: "alert_log", info,
   };
   let failed = false;
 

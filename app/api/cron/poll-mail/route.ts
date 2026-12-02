@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { fetchNewEmails } from "@/lib/mail";
+import { salesAccount, stateKeyFor } from "@/lib/mailAccount";
 import { processEmail, type ParsedSale } from "@/lib/parsers";
 import { isViagogoPayment, parseViagogoPayment } from "@/lib/parsers/viagogoPayment";
 import { supabaseAdmin, saleTotals, type SaleFill, type Ticket } from "@/lib/supabase";
@@ -63,9 +64,22 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
-  const { emails, commit, info } = await fetchNewEmails();
+  // Sale mail lives in the sales mailbox (SALES_IMAP_*), or the catch-all until
+  // that is configured. The response names which one was read, so a wrong or
+  // missing variable is visible instead of looking like "nothing sold".
+  let sales;
+  try {
+    sales = salesAccount();
+  } catch (e) {
+    return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 503 });
+  }
+  const { emails, commit, info } = await fetchNewEmails({
+    account: sales.account, stateKey: stateKeyFor("INBOX", sales),
+  });
   const db = supabaseAdmin();
-  const stats = { processed: emails.length, matched: 0, review: 0, duplicate: 0, paid: 0, skipped: 0, info };
+  const stats = {
+    mailbox: sales.account.user, processed: emails.length, matched: 0, review: 0, duplicate: 0, paid: 0, skipped: 0, info,
+  };
   let failed = false;
 
   for (const email of emails) {

@@ -449,8 +449,12 @@ natively and the external pinger isn't needed.
 3. Add env vars in Vercel → Settings → Environment Variables — the same keys as
    `.env.local`: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
    `SUPABASE_SERVICE_ROLE_KEY`, `IMAP_HOST`, `IMAP_PORT`, `IMAP_USER`,
-   `IMAP_PASSWORD`, `DISCORD_WEBHOOK_URL`, `APP_USER`, `APP_PASSWORD`,
-   `CRON_SECRET`. **Without `APP_USER`/`APP_PASSWORD` the app fails closed (503)** —
+   `IMAP_PASSWORD`, `SALES_IMAP_USER`, `SALES_IMAP_PASSWORD`,
+   `DISCORD_WEBHOOK_URL`, `APP_USER`, `APP_PASSWORD`, `CRON_SECRET`.
+   `SALES_IMAP_*` is the Gmail inbox the sale poller and the Seatix alerter
+   read; `IMAP_*` (Zoho catch-all) is now only the Mail Scanner's. Each mailbox
+   keeps its own `poll_state` rows (`INBOX#<sales user>`,
+   `INBOX@seatix-alert#<sales user>`) — see `lib/mailAccount.ts`. **Without `APP_USER`/`APP_PASSWORD` the app fails closed (503)** —
    the login gate refuses to serve rather than expose the dashboard.
 4. Deploy. Then set up the cron-job.org pinger above.
 5. Test once by hand:

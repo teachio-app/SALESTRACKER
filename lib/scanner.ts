@@ -2,6 +2,7 @@ import { ImapFlow, type FetchMessageObject } from "imapflow";
 import { simpleParser } from "mailparser";
 import { parseLa28Order, type La28Order } from "./parsers/la28";
 import { htmlToText, pickExtractSource } from "./htmlText";
+import { catchAllAccount } from "./mailAccount";
 
 // ─────────────────────────────────────────────────────────────
 // Generic mailbox scanner — the in-app port of the standalone SS Scraper.
@@ -82,12 +83,15 @@ const HEADER_WINDOW = 300; // UIDs whose headers we pull in ONE fetch command
 const BODY_BATCH = 50; // matched UIDs whose full source we pull in ONE fetch command
 const MAX_BODIES_PER_CHUNK = 900; // defensive cap (fetches are batched, so generous)
 
+// Always the catch-all (IMAP_*), never the sales mailbox: the order
+// confirmations this searches go to the catch-all's aliases. See mailAccount.ts.
 function client(): ImapFlow {
+  const a = catchAllAccount();
   return new ImapFlow({
-    host: process.env.IMAP_HOST || "imappro.zoho.eu",
-    port: Number(process.env.IMAP_PORT || 993),
+    host: a.host,
+    port: a.port ?? 993,
     secure: true,
-    auth: { user: process.env.IMAP_USER!, pass: process.env.IMAP_PASSWORD! },
+    auth: { user: a.user, pass: a.pass },
     logger: false,
   });
 }

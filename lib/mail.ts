@@ -3,6 +3,9 @@ import { simpleParser } from "mailparser";
 import { RawEmail } from "./parsers";
 import { supabaseAdmin } from "./supabase";
 import { shouldOpen, senderDomain, type Envelope } from "./mailFilter";
+import { catchAllAccount, type MailAccount } from "./mailAccount";
+
+export type { MailAccount };
 
 // ─────────────────────────────────────────────────────────────
 // Reads new mail WITHOUT changing anything about the mailbox.
@@ -175,8 +178,6 @@ export type FetchResult = {
   info: string;
 };
 
-export type MailAccount = { host: string; port?: number; user: string; pass: string };
-
 export type FetchOptions = {
   /** Which watermark row to use. Omit for the sale poller's original one. */
   stateKey?: string;
@@ -200,12 +201,7 @@ export async function fetchNewEmails(opts: FetchOptions = {}): Promise<FetchResu
   const stateKey = opts.stateKey || DEFAULT_STATE_KEY;
   const maxBodies = opts.maxPerRun ?? MAX_BODIES;
   const started = Date.now();
-  const account: MailAccount = opts.account ?? {
-    host: process.env.IMAP_HOST || "imappro.zoho.eu",
-    port: Number(process.env.IMAP_PORT || 993),
-    user: process.env.IMAP_USER!,
-    pass: process.env.IMAP_PASSWORD!, // Zoho app-specific password
-  };
+  const account: MailAccount = opts.account ?? catchAllAccount();
   const client = new ImapFlow({
     host: account.host,
     port: account.port ?? 993,
@@ -246,6 +242,17 @@ export async function fetchNewEmails(opts: FetchOptions = {}): Promise<FetchResu
         : `first run; watermark set to ${start}, nothing backfilled`;
       await writeWatermark(stateKey, uidValidity, start, true);
       return { emails: [], commit: async () => {}, info };
+    }
+
+    // A mark far beyond the top of the mailbox belongs to a DIFFERENT mailbox
+    // (UIDs never go backwards within one). Gmail reports UIDVALIDITY 1 on
+    // every inbox, so the check above can't tell two accounts apart — and
+    // without this the poller would answer "no new mail" forever. Fail loudly.
+    if (mark.last_uid >= uidNext) {
+      throw new Error(
+        `watermark ${stateKey} is at uid ${mark.last_uid} but this mailbox (${account.user}) ` +
+          `only reaches ${uidNext - 1} — it belongs to another mailbox. Nothing was read.`
+      );
     }
 
     const from = mark.last_uid + 1;
