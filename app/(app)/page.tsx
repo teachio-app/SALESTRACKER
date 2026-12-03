@@ -1,16 +1,17 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   filterByPeriod, filterEntriesByPeriod, openInvestment, awaitingPayout,
   realizedProfit, todoCounts, todayISO, signedAmount,
   type Ticket,
 } from "@/lib/supabase";
-import { buildMonths, monthTotals, undatedInvestment, type MonthBucket } from "@/lib/monthly";
+import { buildMonths, monthTotals, undatedInvestment, unsoldCost, type MonthBucket } from "@/lib/monthly";
 import ProfitChart from "@/app/ProfitChart";
 import { useDash } from "./DashContext";
 import PeriodTabs from "./PeriodTabs";
+import StockChart from "./StockChart";
 
 // ─────────────────────────────────────────────────────────────
 // Overview — the page the logo leads to.
@@ -20,15 +21,24 @@ import PeriodTabs from "./PeriodTabs";
 // and cash entries behind its numbers. Nothing here is a new source of truth —
 // the months come from lib/monthly.ts, the same function the charts use, so the
 // two can never tell different stories about the same month.
+//
+// Buying is never shown as a minus. Money spent on tickets is money parked in
+// them until the event — it comes back when they sell — so a month of heavy
+// buying is a month of full stock, not a month in the red. Profit only moves
+// when an event is played and its tickets have sold; the stock chart shows
+// where the rest of the money is and when it returns.
 // ─────────────────────────────────────────────────────────────
 
 const money = (n: number) => (n === 0 ? "—" : n.toLocaleString("en-US", { maximumFractionDigits: 0 }));
 const signed = (n: number) => (n === 0 ? "—" : `${n > 0 ? "+" : "−"}${Math.abs(Math.round(n)).toLocaleString("en-US")}`);
 const tone = (n: number) => (n > 0 ? "profit-pos" : n < 0 ? "profit-neg" : "");
+// The currency rides small and grey after a figure, so the digits carry the tile.
+const eur = (s: string) => (s === "—" ? s : <>{s}<span className="kpi-unit">EUR</span></>);
 
 export default function OverviewPage() {
   const { tickets, entries, todos, loading, error, period } = useDash();
   const [open, setOpen] = useState<string | null>(null);
+  const narrow = useNarrow();
 
   const inPeriod = useMemo(() => filterByPeriod(tickets, period), [tickets, period]);
   const cash = useMemo(() => filterEntriesByPeriod(entries, period), [entries, period]);
@@ -69,18 +79,19 @@ export default function OverviewPage() {
           {/* Headline: what the period made, and what is still out. */}
           <div className="kpis kpis-auto">
             <div className="kpi">
-              <div className="kpi-label">Net this period</div>
-              <div className={"kpi-value " + tone(totals.net)}>{signed(totals.net)} EUR</div>
+              <div className="kpi-label">Profit this period</div>
+              <div className={"kpi-value " + tone(totals.net)}>{eur(signed(totals.net))}</div>
               <div className="kpi-sub">
                 {money(totals.ticketProfit)} tickets
                 {totals.cashIn - totals.cashOut !== 0 && ` · ${signed(totals.cashIn - totals.cashOut)} cash`}
+                {totals.invested > 0 && ` · ROI ${totals.roi.toFixed(1)}%`}
               </div>
             </div>
             {/* Money going OUT this period — the counterpart to Net, and the
                 reason a busy buying month no longer looks like a quiet one. */}
             <div className="kpi" title="Batches whose purchase date is recorded. Rows without one can't be placed in a month — they're counted separately below.">
               <div className="kpi-label">Bought this period</div>
-              <div className="kpi-value">{money(totals.spent)} EUR</div>
+              <div className="kpi-value">{eur(money(totals.spent))}</div>
               <div className="kpi-sub">
                 {totals.purchases} batch{totals.purchases === 1 ? "" : "es"}
                 {undated.rows > 0 && (
@@ -88,14 +99,18 @@ export default function OverviewPage() {
                 )}
               </div>
             </div>
-            <div className="kpi">
+            {/* Money parked in tickets, not money lost — and the link goes to
+                the chart that says when it comes back. */}
+            <div className="kpi" title="What the tickets you still hold cost, plus sold ones not paid out yet. All rows, whatever the period.">
               <div className="kpi-label">Invested now</div>
-              <div className="kpi-value">{money(invested.total)} EUR</div>
-              <div className="kpi-sub">all rows, not the period</div>
+              <div className="kpi-value">{eur(money(invested.total))}</div>
+              <div className="kpi-sub">
+                <a className="kpi-link" href="#stock">when it comes back ↓</a>
+              </div>
             </div>
             <div className="kpi">
               <div className="kpi-label">Awaiting payout</div>
-              <div className="kpi-value">{money(awaiting.total)} EUR</div>
+              <div className="kpi-value">{eur(money(awaiting.total))}</div>
               <div className="kpi-sub">{awaiting.count} row{awaiting.count === 1 ? "" : "s"} unpaid</div>
             </div>
             <div className="kpi">
@@ -132,7 +147,12 @@ export default function OverviewPage() {
             </div>
           )}
 
-          <ProfitChart tickets={inPeriod} entries={cash} includeCash />
+          <ProfitChart tickets={inPeriod} entries={cash} includeCash kpis={false} />
+
+          {/* A balance, like Invested now: every row, not the period — stock
+              bought in August for a show next May is still there whatever
+              window is selected. */}
+          <StockChart tickets={tickets} nowKey={nowKey} />
 
           {/* ── Month by month, click to open ── */}
           <div className="section-head">
@@ -155,23 +175,34 @@ export default function OverviewPage() {
             <div className="empty">Nothing in this period yet.</div>
           ) : (
             <div className="table-wrap">
-              <table className="table">
-                {/* Two different clocks, on purpose: Invested is the month the
-                    money went out, everything to its right is the month the
-                    EVENT is played. A sale in August for a match next June
-                    belongs to June — that's when the result happened. */}
+              <table className="table month-table">
+                {/* Two different clocks, on purpose, and the group row says so:
+                    Bought / In stock sit on the month the money went out,
+                    everything to their right on the month the EVENT is played.
+                    A sale in August for a match next June belongs to June —
+                    that's when the result happened. */}
                 <thead>
+                  <tr className="th-groups">
+                    <th aria-hidden />
+                    <th colSpan={2} className="th-group"><span>{narrow ? "By purchase date" : "Buying · by purchase date"}</span></th>
+                    <th colSpan={narrow ? 1 : 3} className="th-group"><span>{narrow ? "By event" : "Results · by event date"}</span></th>
+                  </tr>
                   <tr>
                     <th>Month</th>
-                    <th className="amount-col">Invested</th>
-                    <th className="amount-col">Sales</th>
-                    <th className="amount-col">Revenue</th>
+                    <th className="amount-col" title="Everything paid for batches bought this month.">Bought</th>
+                    <th className="amount-col" title="The part of it still in unsold tickets: money waiting to come back, not money lost.">
+                      <span className="swatch-stock" aria-hidden />In stock
+                    </th>
+                    {/* A phone keeps the four that answer "how did it go":
+                        the sale count and revenue are in the month's detail. */}
+                    {!narrow && <th className="amount-col">Sales</th>}
+                    {!narrow && <th className="amount-col">Revenue</th>}
                     <th className="amount-col">Profit</th>
                   </tr>
                 </thead>
                 <tbody>
                   {months.map((m) => (
-                    <MonthRows key={m.key} m={m} now={nowKey} open={open === m.key}
+                    <MonthRows key={m.key} m={m} now={nowKey} open={open === m.key} narrow={narrow}
                                onToggle={() => setOpen(open === m.key ? null : m.key)} />
                   ))}
                 </tbody>
@@ -185,8 +216,8 @@ export default function OverviewPage() {
 }
 
 function MonthRows({
-  m, now, open, onToggle,
-}: { m: MonthBucket; now: string; open: boolean; onToggle: () => void }) {
+  m, now, open, narrow, onToggle,
+}: { m: MonthBucket; now: string; open: boolean; narrow: boolean; onToggle: () => void }) {
   const empty = m.sales === 0 && m.entries.length === 0 && m.purchases === 0;
   // Sales sit on their EVENT month, so months that haven't happened yet appear
   // above the current one. Without a marker the top row reads as "now" and this
@@ -201,20 +232,25 @@ function MonthRows({
           {when === "now" && <span className="month-tag">this month</span>}
           {when === "future" && <span className="month-tag is-ahead">upcoming</span>}
         </td>
-        <td className="nums amount-col amount-out" title={m.purchases ? `${m.purchases} batch(es)` : undefined}>
-          {m.invested ? `−${money(m.invested)}` : "—"}
+        {/* Neutral, never red: buying is money moved into stock, not a loss. */}
+        <td className="nums amount-col" title={m.purchases ? `${m.purchases} batch(es)` : undefined}>
+          {money(m.invested)}
         </td>
-        <td className="nums amount-col">{m.sales || "—"}</td>
-        <td className="nums amount-col">{money(m.revenue)}</td>
+        <td className="nums amount-col stock-cell">{money(Math.round(m.stock))}</td>
+        {!narrow && <td className="nums amount-col">{m.sales || "—"}</td>}
+        {!narrow && <td className="nums amount-col">{money(m.revenue)}</td>}
         <td className={"nums amount-col " + tone(m.ticketProfit)}><strong>{signed(m.ticketProfit)}</strong></td>
       </tr>
 
       {open && (
         <tr className="month-detail">
-          <td colSpan={5}>
+          <td colSpan={narrow ? 4 : 6}>
             {m.purchaseRows.length > 0 && (
               <div className="detail-block">
-                <div className="detail-head">Bought — {money(m.invested)} EUR</div>
+                <div className="detail-head">
+                  Bought — {money(m.invested)} EUR
+                  {m.stock >= 1 && ` · ${money(Math.round(m.stock))} still in stock`}
+                </div>
                 {[...m.purchaseRows]
                   .sort((a, b) => (b.purchase_date ?? "").localeCompare(a.purchase_date ?? ""))
                   .map((t: Ticket) => (
@@ -222,11 +258,9 @@ function MonthRows({
                       <span className="detail-when nums">{(t.purchase_date ?? t.created_at ?? "").slice(0, 10)}</span>
                       <span className="detail-what">{t.event_name}</span>
                       <span className="detail-qty nums">{t.qty_sold}/{t.qty_total}</span>
-                      <span className="nums amount-out">−{t.buy_price.toFixed(0)}</span>
+                      <span className="nums">{money(t.buy_price)}</span>
                       {/* Says whether that money has come back yet. */}
-                      <span className={"nums " + (t.qty_sold >= t.qty_total ? "unknown" : "")}>
-                        {t.qty_sold === 0 ? "unsold" : t.qty_sold < t.qty_total ? "part sold" : "sold"}
-                      </span>
+                      <StockState t={t} />
                     </div>
                   ))}
               </div>
@@ -242,8 +276,8 @@ function MonthRows({
                       <span className="detail-when nums">{(t.event_date ?? "").slice(0, 10)}</span>
                       <span className="detail-what">{t.event_name}</span>
                       <span className="detail-qty nums">{t.qty_sold}/{t.qty_total}</span>
-                      <span className="nums">{t.sell_price.toFixed(0)}</span>
-                      <span className="nums unknown">−{t.buy_price.toFixed(0)}</span>
+                      <span className="nums">{money(t.sell_price)}</span>
+                      <span className="nums unknown">−{money(t.buy_price)}</span>
                       <span className={"nums " + tone(realizedProfit(t))}>{signed(realizedProfit(t))}</span>
                     </div>
                   ))}
@@ -273,4 +307,23 @@ function MonthRows({
       )}
     </>
   );
+}
+
+/** Where a batch's money is: still in tickets, partly back, or all back. */
+function StockState({ t }: { t: Ticket }) {
+  if (unsoldCost(t) <= 0) return <span className="state-chip is-sold">sold</span>;
+  return <span className="state-chip is-stock">{t.qty_sold > 0 ? "part sold" : "in stock"}</span>;
+}
+
+/** Phone width: the month table drops to the columns that fit there. */
+function useNarrow(query = "(max-width: 720px)") {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const sync = () => setNarrow(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [query]);
+  return narrow;
 }

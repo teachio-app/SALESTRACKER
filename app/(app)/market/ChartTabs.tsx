@@ -11,7 +11,7 @@ import type { MarketView } from "./model";
 //
 // Hues are the validated dark-mode steps used across the Market page: daily
 // tickets blue, daily average teal against the 7-day average violet (CVD ΔE
-// 17.3 on the #161616 panel), sections violet, the distribution blue.
+// 17.3 on the #111113 panel), sections violet, the distribution blue.
 
 const BLUE = "#3987e5";
 const TEAL = "#199e70";
@@ -218,8 +218,8 @@ function Distribution({ view }: { view: MarketView }) {
              aria-label={`Price distribution; median ${money(bins.median, cur, 0)}`} onMouseLeave={() => setHover(null)}>
           {[0, 0.5, 1].map((f) => (
             <g key={f}>
-              <line x1={PAD.left} x2={W - PAD.right} y1={y(max * f)} y2={y(max * f)} stroke="#242424" />
-              <text x={PAD.left - 6} y={y(max * f)} dy="0.32em" textAnchor="end" fill="#6f6f6f" fontSize={11} className="tick">{Math.round(max * f)}</text>
+              <line x1={PAD.left} x2={W - PAD.right} y1={y(max * f)} y2={y(max * f)} stroke="#232327" />
+              <text x={PAD.left - 6} y={y(max * f)} dy="0.32em" textAnchor="end" fill="#8a8a94" fontSize={11} className="tick">{Math.round(max * f)}</text>
             </g>
           ))}
           {bins.counts.map((c, i) => {
@@ -234,22 +234,22 @@ function Distribution({ view }: { view: MarketView }) {
                         d={`M${bx},${y(0)} L${bx},${y(0) - h + r} Q${bx},${y(0) - h} ${bx + r},${y(0) - h} L${bx + bw - r},${y(0) - h} Q${bx + bw},${y(0) - h} ${bx + bw},${y(0) - h + r} L${bx + bw},${y(0)} Z`} />
                 )}
                 {i % labelEvery === 0 && (
-                  <text x={PAD.left + i * band} y={H - 9} fill="#6f6f6f" fontSize={11} className="tick">{money(bins.start + i * bins.step, cur, 0)}</text>
+                  <text x={PAD.left + i * band} y={H - 9} fill="#8a8a94" fontSize={11} className="tick">{money(bins.start + i * bins.step, cur, 0)}</text>
                 )}
               </g>
             );
           })}
-          <line x1={PAD.left} x2={W - PAD.right} y1={y(0)} y2={y(0)} stroke="#3d3d3d" />
+          <line x1={PAD.left} x2={W - PAD.right} y1={y(0)} y2={y(0)} stroke="#3f3f46" />
           {/* The median, marked and labelled in ink. */}
-          <line x1={xOf(bins.median)} x2={xOf(bins.median)} y1={PAD.top} y2={y(0)} stroke="#ededed" strokeDasharray="0" strokeWidth={1} opacity={0.5} />
-          <text x={xOf(bins.median) + 4} y={PAD.top + 10} fill="#ededed" fontSize={11}>median {money(bins.median, cur, 0)}</text>
+          <line x1={xOf(bins.median)} x2={xOf(bins.median)} y1={PAD.top} y2={y(0)} stroke="#ededf0" strokeDasharray="0" strokeWidth={1} opacity={0.5} />
+          <text x={xOf(bins.median) + 4} y={PAD.top + 10} fill="#ededf0" fontSize={11}>median {money(bins.median, cur, 0)}</text>
           {hover != null && (
             <g pointerEvents="none">
-              <rect x={Math.min(W - 150, Math.max(4, PAD.left + hover * band - 40))} y={PAD.top + 16} width={146} height={38} rx={6} fill="#0d0d0d" stroke="#242424" />
-              <text x={Math.min(W - 150, Math.max(4, PAD.left + hover * band - 40)) + 10} y={PAD.top + 32} fill="#ededed" fontSize={12} fontWeight={600} className="tick">
+              <rect x={Math.min(W - 150, Math.max(4, PAD.left + hover * band - 40))} y={PAD.top + 16} width={146} height={38} rx={6} fill="#18181b" stroke="#2e2e34" />
+              <text x={Math.min(W - 150, Math.max(4, PAD.left + hover * band - 40)) + 10} y={PAD.top + 32} fill="#ededf0" fontSize={12} fontWeight={600} className="tick">
                 {int(bins.counts[hover])} tickets
               </text>
-              <text x={Math.min(W - 150, Math.max(4, PAD.left + hover * band - 40)) + 10} y={PAD.top + 47} fill="#6f6f6f" fontSize={11} className="tick">
+              <text x={Math.min(W - 150, Math.max(4, PAD.left + hover * band - 40)) + 10} y={PAD.top + 47} fill="#8a8a94" fontSize={11} className="tick">
                 {money(bins.start + hover * bins.step, cur, 0)} – {money(bins.start + (hover + 1) * bins.step, cur, 0)}
               </text>
             </g>

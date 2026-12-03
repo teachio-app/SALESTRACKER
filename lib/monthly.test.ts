@@ -5,6 +5,7 @@
 
 import {
   buildMonths, monthTotals, monthKeyOf, eventMonth, undatedInvestment,
+  unsoldCost, stockByEventMonth,
 } from "./monthly";
 import type { CashEntry, Ticket } from "./supabase";
 
@@ -141,6 +142,43 @@ check("invested counts manual costs too", t.invested, 450);
 check("cost is the ticket side alone", t.cost, 400);
 check("roi = net / invested", Number(t.roi.toFixed(2)), Number(((340 / 450) * 100).toFixed(2)));
 check("empty months, no divide by zero", monthTotals([]).roi, 0);
+
+console.log("\nbuying is stock, not a loss");
+// The November case: a big batch bought, nothing sold yet. The month shows the
+// money sitting in tickets and no loss anywhere.
+const nov = buildMonths([
+  ticket({ purchase_date: "2026-11-26", event_date: "2027-05-13", buy_price: 9279, qty_total: 1, qty_sold: 0, sell_price: 0, sold_at: null }),
+  ticket({ purchase_date: "2026-11-06", event_date: "2026-11-14", buy_price: 411, qty_total: 1, qty_sold: 1, sell_price: 674, sold_at: "2026-11-27" }),
+  ticket({ purchase_date: "2026-11-20", event_date: "2027-01-21", buy_price: 400, qty_total: 4, qty_sold: 1, sell_price: 150, sold_at: "2026-11-30" }),
+]);
+const novB = nov.find((b) => b.key === "2026-11")!;
+check("bought: everything paid that month", novB.invested, 9279 + 411 + 400);
+check("in stock: only the unsold part (9279 + 3 of 4 × 100)", novB.stock, 9279 + 300);
+check("the unsold batch puts nothing into profit", novB.ticketProfit, 674 - 411);
+check("totals carry the stock", monthTotals(nov).stock, 9279 + 300);
+check("unsold cost of a part-sold batch", unsoldCost({ buy_price: 400, qty_total: 4, qty_sold: 1 }), 300);
+check("an oversold row has nothing left in stock", unsoldCost({ buy_price: 100, qty_total: 1, qty_sold: 2 }), 0);
+check("an unpriced row has no stock to count", unsoldCost({ buy_price: 0, qty_total: 2, qty_sold: 0 }), 0);
+
+console.log("\nwhere the stock comes back");
+const pipe = stockByEventMonth([
+  ticket({ event_date: "2027-01-21", buy_price: 3000, qty_total: 1, qty_sold: 0 }),
+  ticket({ event_date: "2027-01-05", buy_price: 400, qty_total: 4, qty_sold: 1 }),
+  ticket({ event_date: "2027-03-02", buy_price: 500, qty_total: 1, qty_sold: 0 }),
+  ticket({ event_date: "2026-05-10", buy_price: 178, qty_total: 1, qty_sold: 0 }), // already played
+  ticket({ event_date: null, buy_price: 90, qty_total: 1, qty_sold: 0 }),          // no date
+  ticket({ event_date: "2027-01-30", buy_price: 999, qty_total: 1, qty_sold: 1 }), // sold out
+], "2026-12");
+check("months run from the first upcoming one, gaps filled", pipe.upcoming.map((b) => b.key), ["2027-01", "2027-02", "2027-03"]);
+check("January holds both unsold batches", pipe.upcoming[0].cost, 3000 + 300);
+check("...counted as tickets too", pipe.upcoming[0].tickets, 1 + 3);
+check("biggest batch first in the drill-down", pipe.upcoming[0].rows[0].buy_price, 3000);
+check("an empty month in between is zero, not missing", pipe.upcoming[1].cost, 0);
+check("total = the upcoming months only", pipe.total, 3800);
+check("played events still unsold are named apart", [pipe.past.cost, pipe.past.batches], [178, 1]);
+check("…with the rows, so the page can say which", pipe.past.rows.map((r) => r.event_date), ["2026-05-10"]);
+check("rows with no event date are named apart", [pipe.undated.cost, pipe.undated.batches], [90, 1]);
+check("nothing in stock → nothing to chart", stockByEventMonth([], "2026-12").upcoming, []);
 
 console.log(failed === 0 ? "\nAll checks passed.\n" : `\n${failed} check(s) FAILED.\n`);
 process.exit(failed === 0 ? 0 : 1);

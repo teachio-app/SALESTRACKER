@@ -12,6 +12,7 @@ import {
   type CashEntry,
   type Ticket,
 } from "@/lib/supabase";
+import Icon from "@/app/Icon";
 import { useDash } from "../DashContext";
 import PeriodTabs from "../PeriodTabs";
 import { exportEntriesCsv } from "../exportRows";
@@ -25,6 +26,12 @@ import { exportEntriesCsv } from "../exportRows";
 // the amount, hit Enter. Everything else (category, note, which event) lives in
 // the modal behind "More…" and can be filled in later, or never.
 // ─────────────────────────────────────────────────────────────
+
+// Headline figures: thousands separators and a small grey unit, the same way
+// the overview tiles show money.
+const amount = (n: number, digits = 0) =>
+  n.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const eur = (n: number, digits = 0) => <>{amount(n, digits)}<span className="kpi-unit">EUR</span></>;
 
 function fold(s: string): string {
   return s.toLowerCase().normalize("NFD").replace(/\p{Diacritic}/gu, "");
@@ -125,22 +132,22 @@ export default function CashflowPage() {
         <div className="summary">
           <div className="stat">
             <div className="label">Income</div>
-            <div className="value profit-pos">{totals.income.toFixed(0)}</div>
+            <div className="value profit-pos">{amount(totals.income)}</div>
           </div>
           <div className="stat">
             <div className="label">Costs</div>
-            <div className="value profit-neg">{totals.expense.toFixed(0)}</div>
+            <div className="value profit-neg">{amount(totals.expense)}</div>
           </div>
           <div className="stat">
             <div className="label">Net{mixed && <span className="stat-caveat"> · mixed currencies</span>}</div>
             <div className={"value " + (totals.net >= 0 ? "profit-pos" : "profit-neg")}>
-              {totals.net.toFixed(0)} EUR
+              {eur(totals.net)}
             </div>
           </div>
           <div className="stat" title="This page's net plus realized ticket profit in the same period">
             <div className="label">Overall incl. tickets</div>
             <div className={"value " + (totals.net + ticketProfit >= 0 ? "profit-pos" : "profit-neg")}>
-              {(totals.net + ticketProfit).toFixed(0)} EUR
+              {eur(totals.net + ticketProfit)}
             </div>
           </div>
         </div>
@@ -237,8 +244,12 @@ export default function CashflowPage() {
                     </td>
                     <td>
                       <div className="actions">
-                        <button className="btn btn-sm btn-ghost" onClick={() => openEntry(e)}>Edit</button>
-                        <button className="btn btn-sm btn-danger" onClick={() => removeEntry(e.id)}>Delete</button>
+                        <button className="btn btn-icon" onClick={() => openEntry(e)} title="Edit" aria-label="Edit">
+                          <Icon name="edit" />
+                        </button>
+                        <button className="btn btn-icon btn-danger" onClick={() => removeEntry(e.id)} title="Delete" aria-label="Delete">
+                          <Icon name="trash" />
+                        </button>
                       </div>
                     </td>
                   </tr>

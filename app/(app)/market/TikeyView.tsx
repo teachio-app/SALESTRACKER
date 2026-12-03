@@ -12,7 +12,7 @@ import { Icon } from "./ui";
 //
 // The tiles colour their numbers the way the sales tracker does, because that
 // is the page this one mirrors; at this size (26px, bold) every one of these
-// hues clears 3:1 on the #161616 panel.
+// hues clears 3:1 on the #111113 panel.
 
 const TILE = { blue: "#4b93e8", green: "#3ecf8e", white: "#f2f2f2", orange: "#f0a93b", red: "#ef6b6b" };
 

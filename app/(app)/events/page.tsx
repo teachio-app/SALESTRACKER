@@ -10,6 +10,12 @@ import { PERIODS } from "@/lib/supabase";
 
 // Fold to a comparable form: lower-case AND strip diacritics, so "cesko" finds
 // "česko" and "rosalia" finds "ROSALÍA".
+// Headline figures: thousands separators and a small grey unit, the same way
+// the overview tiles show money.
+const amount = (n: number, digits = 0) =>
+  n.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const eur = (n: number, digits = 0) => <>{amount(n, digits)}<span className="kpi-unit">EUR</span></>;
+
 function fold(s: string): string {
   return s.toLowerCase().normalize("NFD").replace(/\p{Diacritic}/gu, "");
 }
@@ -93,7 +99,7 @@ export default function EventsPage() {
                 ? <span className="stat-caveat"> · {invested.unpriced} unpriced</span>
                 : allRows}
             </div>
-            <div className="value">{invested.total > 0 ? `${invested.total.toFixed(0)} EUR` : "—"}</div>
+            <div className="value">{invested.total > 0 ? eur(invested.total) : "—"}</div>
           </div>
           <div className="stat"
                title="Revenue already earned that hasn't reached the bank — the sell price of every sold row not yet ticked Paid. Counts every row, not just the selected period.">
@@ -101,7 +107,7 @@ export default function EventsPage() {
               Awaiting payout
               {awaiting.count > 0 && <span className="stat-caveat"> · {awaiting.count} rows</span>}
             </div>
-            <div className="value">{awaiting.total > 0 ? `${awaiting.total.toFixed(0)} EUR` : "—"}</div>
+            <div className="value">{awaiting.total > 0 ? eur(awaiting.total) : "—"}</div>
           </div>
           <div className="stat">
             <div className="label">
@@ -112,7 +118,7 @@ export default function EventsPage() {
               <div className="value unknown" title="No sold row has a buy price yet">—</div>
             ) : (
               <div className={"value " + (totalProfit >= 0 ? "profit-pos" : "profit-neg")}>
-                {totalProfit.toFixed(2)} EUR
+                {eur(totalProfit, 2)}
               </div>
             )}
           </div>

@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { sortTodos, todoCounts, todoState, todayISO, type Todo } from "@/lib/supabase";
+import Icon from "@/app/Icon";
 import { useDash } from "../DashContext";
 
 // ─────────────────────────────────────────────────────────────
@@ -140,7 +141,9 @@ export default function TodoPage() {
                 <input type="date" className="todo-date" value={t.due ?? ""}
                        onChange={(e) => saveTodo({ id: t.id, due: e.target.value || null })}
                        title="Deadline" />
-                <button className="btn btn-sm btn-danger" onClick={() => removeTodo(t.id)}>Delete</button>
+                <button className="btn btn-icon btn-danger" onClick={() => removeTodo(t.id)} title="Delete" aria-label="Delete">
+                  <Icon name="trash" />
+                </button>
               </div>
             );
           })}

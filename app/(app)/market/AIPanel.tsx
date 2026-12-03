@@ -331,10 +331,10 @@ function Gauge({ score, hue }: { score: number; hue: string }) {
   const f = Math.max(0, Math.min(100, score)) / 100;
   return (
     <svg viewBox="0 0 100 58" width="118" height="68" role="img" aria-label={`Index ${score} ze 100`} className="ai-gauge">
-      <path d="M8 52 A42 42 0 0 1 92 52" fill="none" stroke="#2a2a2a" strokeWidth="9" strokeLinecap="round" />
+      <path d="M8 52 A42 42 0 0 1 92 52" fill="none" stroke="#26262b" strokeWidth="9" strokeLinecap="round" />
       <path d="M8 52 A42 42 0 0 1 92 52" fill="none" stroke={hue} strokeWidth="9" strokeLinecap="round"
             strokeDasharray={`${len * f} ${len}`} />
-      <text x="50" y="50" textAnchor="middle" fill="#f2f2f2" fontSize="22" fontWeight="700">{score}</text>
+      <text x="50" y="50" textAnchor="middle" fill="#ededf0" fontSize="22" fontWeight="700">{score}</text>
     </svg>
   );
 }

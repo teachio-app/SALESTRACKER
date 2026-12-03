@@ -34,11 +34,11 @@ export type Series = {
   values: (number | null)[];
 };
 
-const SURFACE = "#161616";
-const TOOLTIP_BG = "#0d0d0d";
-const GRID = "#242424";
-const MUTED = "#6f6f6f";
-const INK = "#ededed";
+const SURFACE = "#111113";
+const TOOLTIP_BG = "#18181b";
+const GRID = "#232327";
+const MUTED = "#8a8a94";
+const INK = "#ededf0";
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;

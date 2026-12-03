@@ -12,23 +12,26 @@ import { buildMonths, monthTotals } from "@/lib/monthly";
 // Never one plot with two y-scales: per-month profit and its running total are
 // different magnitudes and get their own frames.
 //
-// Palette validated against this app's panel surface (#161616): blue #3987e5 /
-// red #e66767 — CVD ΔE 19.2 (protan), normal-vision 29.0, both ≥3:1.
+// Palette validated against this app's panel surface (#111113): blue #338ced /
+// red #eb6263 — CVD ΔE 20.7 (protan), normal-vision 30.7, both ≥3:1. Chrome is
+// one step off the surface: hairline grid, a slightly firmer zero line, axis
+// text in the secondary ink (5.6:1).
 // ─────────────────────────────────────────────────────────────
 
-const POS = "#3987e5";
-const NEG = "#e66767";
-const SURFACE = "#161616";
-const TOOLTIP_BG = "#0d0d0d";
-const GRID = "#242424";
-const BASELINE = "#3d3d3d";
-const MUTED = "#6f6f6f";
-const INK = "#ededed";
+const POS = "#338ced";
+const NEG = "#eb6263";
+const SURFACE = "#111113";
+const TOOLTIP_BG = "#18181b";
+const TOOLTIP_EDGE = "#2e2e34";
+const GRID = "#232327";
+const BASELINE = "#3f3f46";
+const MUTED = "#8a8a94";
+const INK = "#ededf0";
 
 type Bucket = { key: string; label: string; profit: number; count: number; cum: number };
 
 /** Column: 4px rounded data-end, square foot on the baseline. */
-function barPath(x: number, y: number, w: number, h: number, up: boolean): string {
+export function barPath(x: number, y: number, w: number, h: number, up: boolean): string {
   const r = Math.min(4, w / 2, h);
   if (h <= 0.5) return `M${x},${y} h${w}`;
   return up
@@ -74,11 +77,15 @@ export default function ProfitChart({
   tickets,
   entries = [],
   includeCash = false,
+  kpis = true,
 }: {
   tickets: Ticket[];
   entries?: CashEntry[];
   /** Fold manual income and costs into the bars and the running total. */
   includeCash?: boolean;
+  /** The totals strip. The overview turns it off: its own tiles already say
+      the same numbers, and the same figure twice on one screen reads as two. */
+  kpis?: boolean;
 }) {
   // Bucketing lives in lib/monthly.ts so this chart and the overview page can
   // never disagree about which month something landed in.
@@ -148,7 +155,7 @@ export default function ProfitChart({
   const by = (v: number) => PAD.top + bPlotH - ((v - pLo) / (pHi - pLo || 1)) * bPlotH;
   const zeroY = by(0);
   const band = cw / data.length;
-  const barW = Math.min(26, band - 3);
+  const barW = Math.min(24, band - 4);
 
   const stride = Math.ceil(data.length / 8);
 
@@ -157,22 +164,26 @@ export default function ProfitChart({
       {pending}
 
       {/* ── KPI row ── */}
-      <div className="kpis">
-        <Kpi label={includeCash ? "Net (incl. cashflow)" : "Total profit"}
-             value={`${fmt(profit)} EUR`} tone={profit >= 0 ? "pos" : "neg"} />
-        <Kpi label="Revenue" value={`${fmt(revenue)} EUR`} />
-        <Kpi label={includeCash ? "Invested + costs" : "Invested"} value={`${fmt(invested)} EUR`} />
-        <Kpi label="ROI" value={`${roi.toFixed(1)}%`} tone={roi >= 0 ? "pos" : "neg"} />
-      </div>
+      {kpis && (
+        <div className="kpis">
+          <Kpi label={includeCash ? "Profit (incl. cashflow)" : "Total profit"}
+               value={fmt(profit)} unit="EUR" tone={profit >= 0 ? "pos" : "neg"} />
+          <Kpi label="Revenue" value={fmt(revenue)} unit="EUR" />
+          {/* The cost of what SOLD — the base the return is measured on. Not
+              what was bought: stock still unsold isn't in here. */}
+          <Kpi label={includeCash ? "Cost of sold + costs" : "Cost of sold"} value={fmt(invested)} unit="EUR" />
+          <Kpi label="ROI" value={`${roi.toFixed(1)}%`} tone={roi >= 0 ? "pos" : "neg"} />
+        </div>
+      )}
 
       <div className="dash-charts">
       {/* ── Cumulative curve ── */}
       <figure className="chart-card">
         <figcaption className="cap-split">
           <div>
-            <span className="chart-title">Total value over time</span>
+            <span className="chart-title">Profit over time</span>
             <span className="chart-sub">
-              cumulative {includeCash ? "net, tickets + cashflow" : "profit"} · EUR
+              running total{includeCash ? ", tickets + cashflow" : ""} · EUR
             </span>
           </div>
           <div className={"chart-hero " + (last.cum >= 0 ? "profit-pos" : "profit-neg")}>
@@ -183,8 +194,8 @@ export default function ProfitChart({
              aria-label={`Cumulative profit, latest ${last.cum.toFixed(0)} EUR.`}>
           <defs>
             <linearGradient id="cumGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={lineColor} stopOpacity="0.32" />
-              <stop offset="100%" stopColor={lineColor} stopOpacity="0.02" />
+              <stop offset="0%" stopColor={lineColor} stopOpacity="0.2" />
+              <stop offset="100%" stopColor={lineColor} stopOpacity="0" />
             </linearGradient>
           </defs>
           {cT.map((v) => (
@@ -227,8 +238,10 @@ export default function ProfitChart({
       {/* ── Profit by month ── */}
       <figure className="chart-card">
         <figcaption>
-          <span className="chart-title">{includeCash ? "Net by month" : "Profit by month"}</span>
-          <span className="chart-sub">EUR</span>
+          <span className="chart-title">Profit by month</span>
+          {/* Buying never shows here: a batch counts when its event is played
+              and the tickets have sold, not when the money went out. */}
+          <span className="chart-sub">in the month the event is played · EUR</span>
         </figcaption>
         <svg viewBox={`0 0 ${W} ${BH}`} className="chart-svg" role="img"
              aria-label={`Profit by month. ${data.map((d) => `${d.label}: ${d.profit.toFixed(0)}`).join(", ")}`}>
@@ -272,26 +285,28 @@ export default function ProfitChart({
   );
 }
 
-function Kpi({ label, value, tone }: { label: string; value: string; tone?: "pos" | "neg" }) {
+function Kpi({ label, value, unit, tone }: { label: string; value: string; unit?: string; tone?: "pos" | "neg" }) {
   return (
     <div className="kpi">
       <div className="kpi-label">{label}</div>
-      <div className={"kpi-value" + (tone === "pos" ? " profit-pos" : tone === "neg" ? " profit-neg" : "")}>{value}</div>
+      <div className={"kpi-value" + (tone === "pos" ? " profit-pos" : tone === "neg" ? " profit-neg" : "")}>
+        {value}{unit && <span className="kpi-unit">{unit}</span>}
+      </div>
     </div>
   );
 }
 
 /** Tooltip in SVG so the plot can't clip it. */
 function Tooltip({ x, y, title, lines }: { x: number; y: number; title: string; lines: string[] }) {
-  const w = 122;
-  const h = 18 + lines.length * 15;
+  const w = 128;
+  const h = 22 + lines.length * 16;
   const lx = Math.min(Math.max(x - w / 2, 4), W - w - 4);
   return (
     <g pointerEvents="none">
-      <rect x={lx} y={y} width={w} height={h} rx={6} fill={TOOLTIP_BG} stroke={GRID} strokeWidth={1} />
-      <text x={lx + 9} y={y + 15} fill={INK} fontSize={12} fontWeight={600}>{title}</text>
+      <rect x={lx} y={y} width={w} height={h} rx={8} fill={TOOLTIP_BG} stroke={TOOLTIP_EDGE} strokeWidth={1} />
+      <text x={lx + 11} y={y + 18} fill={INK} fontSize={12} fontWeight={600}>{title}</text>
       {lines.map((l, i) => (
-        <text key={i} x={lx + 9} y={y + 30 + i * 15} fill={MUTED} fontSize={11} className="tick">{l}</text>
+        <text key={i} x={lx + 11} y={y + 34 + i * 16} fill={MUTED} fontSize={11.5} className="tick">{l}</text>
       ))}
     </g>
   );

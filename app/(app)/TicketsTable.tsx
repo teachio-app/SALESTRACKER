@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { type Ticket, realizedProfit, realizedRoi } from "@/lib/supabase";
+import Icon from "@/app/Icon";
 import { useDash } from "./DashContext";
 
 const STATUS_LABEL: Record<Ticket["status"], string> = {
@@ -91,8 +92,8 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
     setSort((s) => (s.key === key ? { key, dir: (s.dir * -1) as 1 | -1 } : { key, dir: 1 }));
   }
   const arrow = (key: SortKey) => (sort.key === key ? (sort.dir === 1 ? " ↑" : " ↓") : "");
-  const Th = ({ k, children }: { k: SortKey; children: React.ReactNode }) => (
-    <th className="th-sort" onClick={() => toggleSort(k)}>{children}{arrow(k)}</th>
+  const Th = ({ k, num, children }: { k: SortKey; num?: boolean; children: React.ReactNode }) => (
+    <th className={"th-sort" + (num ? " amount-col" : "")} onClick={() => toggleSort(k)}>{children}{arrow(k)}</th>
   );
 
   return (
@@ -138,7 +139,7 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
         </div>
       )}
 
-      <div className="table-wrap">
+      <div className="table-wrap table-scroll">
       <table className="table">
         <thead>
           <tr>
@@ -157,12 +158,12 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
             <th>Location / Seat</th>
             <Th k="sold">Sold</Th>
             <th>Status</th>
-            <Th k="buy">Buy</Th>
-            <Th k="sell">Sell</Th>
-            <Th k="profit">Profit</Th>
-            <Th k="pct">%</Th>
+            <Th k="buy" num>Buy</Th>
+            <Th k="sell" num>Sell</Th>
+            <Th k="profit" num>Profit</Th>
+            <Th k="pct" num>%</Th>
             <Th k="paid">Paid</Th>
-            <th></th>
+            <th className="row-actions" aria-label="Actions"></th>
           </tr>
         </thead>
         <tbody>
@@ -196,8 +197,8 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
                 </td>
                 <td className="nums date-cell">{t.event_date ?? "—"}</td>
                 <td className="venue-cell">
-                  {t.location}
-                  {seat && <><br /><span className="seat">{seat}</span></>}
+                  <div className="venue-loc" title={t.location ?? undefined}>{t.location}</div>
+                  {seat && <div className="seat-line" title={seat}>{seat}</div>}
                 </td>
                 <td>
                   <span className="nums">{t.qty_sold}/{t.qty_total}</span>
@@ -206,26 +207,27 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
                   </div>
                 </td>
                 <td>
-                  <select className="status-select" value={t.status}
+                  <select className={"status-select is-" + t.status} value={t.status}
+                          aria-label={`Status of ${t.event_name}`}
                           onChange={(e) => setStatus(t, e.target.value as Ticket["status"])}>
                     {Object.entries(STATUS_LABEL).map(([k, v]) => (
                       <option key={k} value={k}>{v}</option>
                     ))}
                   </select>
                 </td>
-                <td className="nums">
+                <td className="nums amount-col">
                   {noCost ? (
                     <button className="cost-missing" onClick={() => openEdit(t)}
-                            title="The poller never sets a buy price — add yours">+ buy price</button>
+                            title="No buy price yet — the poller never sets one. Click to add yours.">+ price</button>
                   ) : (
                     `${t.buy_price.toFixed(2)}`
                   )}
                 </td>
-                <td className="nums">{t.sell_price ? t.sell_price.toFixed(2) : "—"}</td>
-                <td className={"nums " + (noProfit ? "" : cls)}>
+                <td className="nums amount-col">{t.sell_price ? t.sell_price.toFixed(2) : "—"}</td>
+                <td className={"nums amount-col " + (noProfit ? "" : cls)}>
                   {noProfit ? <span className="unknown">—</span> : profit.toFixed(2)}
                 </td>
-                <td className={"nums " + (noProfit ? "" : cls)}>
+                <td className={"nums amount-col " + (noProfit ? "" : cls)}>
                   {noProfit ? <span className="unknown">—</span> : `${pct.toFixed(1)}%`}
                 </td>
                 <td className="paid-cell">
@@ -237,7 +239,7 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
                     <span className="unknown">—</span>
                   )}
                 </td>
-                <td>
+                <td className="row-actions">
                   <div className="actions">
                     {/* A row waiting on review can be settled from ANY table,
                         not only the review queue — that's usually where you
@@ -250,20 +252,36 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
                           <button className="btn btn-sm btn-primary" onClick={() => openLink(t)}
                                   title="Merge this sale into an existing purchase">Link</button>
                         )}
-                        <button className="btn btn-sm btn-confirm"
+                        <button className="btn btn-icon btn-confirm"
                                 onClick={() => save({ id: t.id, needs_review: false })}
-                                title="Everything's filled in — keep this row and take it out of Review">
-                          ✓ Confirm
+                                title="Confirm — everything's filled in: keep this row and take it out of Review"
+                                aria-label="Confirm">
+                          <Icon name="check" />
                         </button>
                       </>
                     )}
                     <button className="btn btn-sm btn-primary" onClick={() => openSell(t)}>Sell</button>
-                    <button className="btn btn-sm btn-ghost" onClick={() => openEdit(t)}>Edit</button>
-                    <button className="btn btn-sm btn-ghost" onClick={() => copyRow(t)}>Copy</button>
-                    <button className={"btn btn-sm " + (t.flagged ? "btn-flag-on" : "btn-flag")}
+                    {/* Icon-only, each with a tooltip and a spoken name: five
+                        labelled buttons per row made the table wider than the
+                        screen and louder than the numbers in it. */}
+                    <button className="btn btn-icon" onClick={() => openEdit(t)}
+                            title="Edit" aria-label="Edit">
+                      <Icon name="edit" />
+                    </button>
+                    <button className="btn btn-icon" onClick={() => copyRow(t)}
+                            title="Copy" aria-label="Copy">
+                      <Icon name="copy" />
+                    </button>
+                    <button className={"btn btn-icon " + (t.flagged ? "btn-flag-on" : "btn-flag")}
                             onClick={() => toggleFlag(t)}
-                            title={t.flagged ? "Clear the problem flag" : "Flag a problem with this transaction"}>⚠</button>
-                    <button className="btn btn-sm btn-danger" onClick={() => remove(t.id)}>Delete</button>
+                            title={t.flagged ? "Clear the problem flag" : "Flag a problem with this transaction"}
+                            aria-label={t.flagged ? "Clear the problem flag" : "Flag a problem"}>
+                      <Icon name="flag" />
+                    </button>
+                    <button className="btn btn-icon btn-danger" onClick={() => remove(t.id)}
+                            title="Delete" aria-label="Delete">
+                      <Icon name="trash" />
+                    </button>
                   </div>
                 </td>
               </tr>
