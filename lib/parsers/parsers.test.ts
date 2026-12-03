@@ -18,6 +18,8 @@ import {
   VIAGOGO_SALE_V3, VIAGOGO_SALE_V3_SUBJECT,
   VIAGOGO_PAYMENT, VIAGOGO_PAYMENT_SUBJECT, asEmail,
   VIAGOGO_DELIVERED, VIAGOGO_DELIVERED_SUBJECT,
+  VIAGOGO_SALE_V4, VIAGOGO_SALE_V4_SUBJECT,
+  VIAGOGO_DELIVER_REMINDER, VIAGOGO_DELIVER_REMINDER_SUBJECT,
   LA28_CRICKET, LA28_CRICKET_SUBJECT, LA28_CRICKET_HTML,
   LA28_ATHLETICS, LA28_ATHLETICS_SUBJECT,
   LA28_MULTI, LA28_MULTI_SUBJECT,
@@ -276,6 +278,32 @@ check("a genuine sale is still a sale", classify(asEmail(VIAGOGO_SALE)), "sale")
 check("...and the V3 send-your-tickets format", classify(asEmail(VIAGOGO_SALE_V3, VIAGOGO_SALE_V3_SUBJECT)), "sale");
 check("...and the V2 Sale Info format", classify(asEmail(VIAGOGO_SALE_V2, VIAGOGO_SALE_V2_SUBJECT)), "sale");
 check("...and seatix", classify(asEmail(SEATIX_SALE)), "sale");
+
+console.log("\nA 'deliver the tickets to your sale' reminder is not a sale");
+// It repeats the whole Sale Info block, so on 3 Dec 2026 it was inserted as a
+// new sale (order 660870669) and pinged Discord.
+const reminder = asEmail(VIAGOGO_DELIVER_REMINDER, VIAGOGO_DELIVER_REMINDER_SUBJECT);
+check("classified as a transfer reminder", classify(reminder), "transfer_pending");
+check("and therefore skipped", processEmail(reminder).action, "skip");
+check("the body alone is enough", classify(asEmail(VIAGOGO_DELIVER_REMINDER)), "transfer_pending");
+check("the subject alone is enough", classify(asEmail("", VIAGOGO_DELIVER_REMINDER_SUBJECT)), "transfer_pending");
+check("a real sale is still a sale (V2)", classify(asEmail(VIAGOGO_SALE_V2, VIAGOGO_SALE_V2_SUBJECT)), "sale");
+check("a real sale is still a sale (V3)", classify(asEmail(VIAGOGO_SALE_V3, VIAGOGO_SALE_V3_SUBJECT)), "sale");
+
+console.log("\nparseViagogo() — 'Your tickets have been sold' format (2026-12)");
+const v4 = asEmail(VIAGOGO_SALE_V4, VIAGOGO_SALE_V4_SUBJECT);
+check("classifies as sale (was unknown)", classify(v4), "sale");
+check("processEmail inserts it", processEmail(v4).action, "insert");
+const p4 = parseViagogo(v4);
+check("order", p4?.orderRef, "661038227");
+check("dedupe key", p4?.externalId, "viagogo:661038227");
+check("event", p4?.eventName, "Calin & Viktor Sheen");
+check("event date", p4?.eventDate, "2026-12-05");
+check("section", p4?.section, "416");
+check("row", p4?.seatRow, "9");
+check("qty", p4?.qty, 2);
+check("payout", p4?.sellPrice, 114.28);
+check("currency", p4?.currency, "EUR");
 
 console.log("\nCross-parser: neither parser may claim the other's email");
 check("viagogo parser on seatix mail → null", parseViagogo(asEmail(SEATIX_SALE)), null);

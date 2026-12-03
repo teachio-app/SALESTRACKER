@@ -82,6 +82,23 @@ const RULES: Rule[] = [
       !has(b, /confirming your sale|you sold\b|sale confirmation/i),
   },
 
+  // ── "Deliver the tickets to your sale" reminders ──
+  // "ACTION REQUIRED - Deliver the tickets to your sale 660870669". Sent while a
+  // sale is still waiting for its tickets, days after the sale itself, and it
+  // repeats the whole Sale Info / Payment Total / OrderID # block — the exact
+  // fingerprint the 2026 sale format is recognised by. Classified as a sale it
+  // inserted order 660870669 dated the day of the REMINDER and pinged Discord
+  // as a brand-new sale (3 Dec 2026).
+  //
+  // Guarded on sale wording so a real confirmation that tells you to deliver is
+  // still a sale. The reminder never says "sold"; every confirmation does.
+  {
+    kind: "transfer_pending",
+    test: (_e, b) =>
+      has(b, /deliver\s+(?:the|your)\s+tickets\s+to\s+your\s+sale/i) &&
+      !has(b, /you sold\b|you'?ve sold|have\s+(?:been\s+)?sold|confirming your sale|sale confirmation/i),
+  },
+
   // ── Sale confirmations — the ones we actually want ──
   {
     kind: "sale",
@@ -94,6 +111,12 @@ const RULES: Rule[] = [
       // \s+ (not a literal space) so the hard-wrapped "Total\nProceeds" still matches.
       (has(b, /total\s+proceeds/i) && has(b, /order\s+id\s*:\s*\d{6,}/i) &&
         (has(b, /confirming your sale/i) || has(b, /send your tickets/i))) ||
+      // Viagogo — "Congratulations! Your <event> tickets have been sold." (2026-12,
+      // subject "Congratulations your tickets have sold 661038227"): the same
+      // Total Proceeds + Order ID block, without the confirming/send wording.
+      // It used to fall through to "unknown" and land in Review.
+      (has(b, /tickets\s+have\s+(?:been\s+)?sold/i) && has(b, /total\s+proceeds/i) &&
+        has(b, /order\s+id\s*:\s*\d{6,}/i)) ||
       // Seatix/Gigsberg fingerprint
       (has(b, /sale confirmation/i) && has(b, /financial summary|total face value/i)),
   },

@@ -299,6 +299,86 @@ Row | Seat(s) -
 
 Copyright © 2026 viagogo. All rights reserved`;
 
+// ── "Your tickets have been sold" — a SALE (2026-12) ──────────────────
+// Real mail, order 661038227, plain-text part as it arrives (hard-wrapped,
+// tracking links dropped). Total Proceeds + Order ID like V3, but without the
+// "confirming your sale" / "send your tickets" wording, so it used to classify
+// as unknown.
+export const VIAGOGO_SALE_V4_SUBJECT = "Congratulations your tickets have sold 661038227";
+export const VIAGOGO_SALE_V4 = `viagogo
+
+  Petr:   Congratulations! Your Calin & Viktor Sheen tickets have been sold.
+
+There is now nothing else you need to do! We will take care of sending your
+pre-uploaded e-tickets to the buyer.
+
+Please do not attempt to use the tickets to gain entry to the event.
+
+  Order Information
+
+Order ID: 661038227   Delivery Method: E-Ticket Ticket(s): Section 416, Row 9,
+(2 Ticket(s)) Event: Calin & Viktor Sheen Listing Note(s): Venue: O2 Arena Date:
+Saturday, December 05, 2026 | 19:00
+
+
+  Total Proceeds
+
+Number of Tickets: 2 Price per Ticket: €57.14 Shipping Refund: €0.00 Total
+Proceeds: €114.28
+
+Thank you for using viagogo!
+Copyright © 2026 viagogo. All rights reserved`;
+
+// ── "Deliver the tickets to your sale" — a REMINDER, NOT a sale ───────
+// Real mail, order 660870669. Carries the full Sale Info / Payment Total /
+// OrderID # block, which is why it was taken for a new sale on 3 Dec 2026.
+export const VIAGOGO_DELIVER_REMINDER_SUBJECT = "ACTION REQUIRED - Deliver the tickets to your sale 660870669";
+export const VIAGOGO_DELIVER_REMINDER = `viagogo
+Sports Concerts Theatre
+
+Hello Petr,
+We noticed you need to deliver the tickets to your sale 660870669. We've learned
+most tickets for this event have already been released by the organizers.
+
+If you have the tickets in hand, we recommend uploading/shipping them right away
+to complete your sale. Once you deliver the tickets to your buyer, there's
+nothing else you'll need to do but wait to get paid!
+
+If you don't deliver your tickets, your buyer will be let down, and viagogo
+reserves the right to charge you the cost of finding replacement tickets.
+
+To upload/ship your tickets and complete your sale:
+ 1. Visit your Sales page
+ 2. Find the sale, 660870669
+ 3. Select "See Actions" then "Upload Tickets" (or "Print Shipping Label") and
+    follow the steps
+
+Thank you for choosing to sell your tickets on viagogo!
+
+View sale
+
+Sale Info Paddy Power World Darts Championship 2026/27 - Saturday Evening
+Session - Semi-Finals
+
+Saturday, January 02, 2027 | 19:30 The Great Hall at Alexandra Palace - Complex,
+London, GB OrderID # 660870669
+
+2 Ticket(s)
+
+Section: M Row 1 | Seat(s) 75 - 76
+
+Payment Info
+
+Subtotal   €1,255.20
+Service fee - €165.62
+Payment Total   €1,054.80
+
+Payment option:
+We'll send your payment directly to:
+IBAN (Envoy - Euro): **************85
+
+Copyright © 2026 viagogo. All rights reserved`;
+
 export function asEmail(text: string, subject = "") {
   return { from: "catchall@thevortex.beauty", subject, text, html: "", date: new Date() };
 }
