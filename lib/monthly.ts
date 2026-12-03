@@ -13,7 +13,8 @@
 // ─────────────────────────────────────────────────────────────
 
 import {
-  realizedCost, realizedProfit, signedAmount, type CashEntry, type Ticket,
+  earlyEvents, eventKey, isBulk, realizedCost, realizedProfit, signedAmount, todayISO,
+  type CashEntry, type Ticket,
 } from "./supabase";
 
 export type MonthBucket = {
@@ -104,12 +105,22 @@ export function undatedInvestment(tickets: Ticket[]): { total: number; rows: num
   return { total, rows };
 }
 
-/** What the unsold part of a batch cost: the share of buy_price not yet sold. */
-export function unsoldCost(t: Pick<Ticket, "buy_price" | "qty_sold" | "qty_total">): number {
+/**
+ * What's still in stock, at cost: the part of buy_price that hasn't sold. For a
+ * counted batch that's the unsold tickets' share; for a bulk buy, the cost its
+ * sales haven't paid back yet (nothing, once the event has been played).
+ */
+export function unsoldCost(
+  t: Pick<Ticket, "buy_price" | "sell_price" | "qty_sold" | "qty_total" | "event_date">,
+  today = todayISO()
+): number {
   if (t.buy_price <= 0) return 0;
-  if (t.qty_total <= 0) return 0;
-  const left = Math.max(0, t.qty_total - t.qty_sold);
-  return (t.buy_price * left) / t.qty_total;
+  return Math.max(0, t.buy_price - realizedCost(t, today));
+}
+
+/** A sold row's payout while it's still owed — the same rule as awaitingPayout(). */
+export function payoutDue(t: Pick<Ticket, "qty_sold" | "paid_out" | "sell_price">): number {
+  return t.qty_sold > 0 && !t.paid_out ? Math.max(0, t.sell_price) : 0;
 }
 
 export function monthLabel(key: string): string {
@@ -145,7 +156,7 @@ function fillGaps(keys: string[]): string[] {
 export function buildMonths(
   tickets: Ticket[],
   entries: CashEntry[] = [],
-  { includeCash = true }: { includeCash?: boolean } = {}
+  { includeCash = true, today = todayISO() }: { includeCash?: boolean; today?: string } = {}
 ): MonthBucket[] {
   const acc = new Map<string, MonthBucket>();
   const blank = (key: string): MonthBucket => ({
@@ -164,7 +175,7 @@ export function buildMonths(
     const b = at(key);
     b.purchases++;
     b.invested += t.buy_price;
-    b.stock += unsoldCost(t);
+    b.stock += unsoldCost(t, today);
     b.purchaseRows.push(t);
   }
 
@@ -175,8 +186,8 @@ export function buildMonths(
     const b = at(key);
     b.sales++;
     b.revenue += t.sell_price;
-    b.cost += realizedCost(t);
-    b.ticketProfit += realizedProfit(t);
+    b.cost += realizedCost(t, today);
+    b.ticketProfit += realizedProfit(t, today);
     b.tickets.push(t);
   }
 
@@ -228,66 +239,114 @@ export function monthTotals(months: MonthBucket[]) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Where the money in stock comes back.
+// Money still to come back, and the month it comes back in.
 //
-// Every unsold ticket is money paid out and not yet returned. It returns around
-// the event — that's when the tickets sell and the payout follows — so the
-// natural timeline for stock is the EVENT month: "9,000 EUR is in January's
-// shows" is something you can act on; "9,000 EUR was spent in November" is not.
+// Two kinds of it:
+//   * unsold tickets — at cost, the one figure known before they sell (for a
+//     bulk buy, the cost its sales haven't paid back yet);
+//   * sold tickets whose payout hasn't landed — at the sale price, because
+//     that is what's actually coming.
 //
-// Counted at cost, because cost is the one figure we know. What the tickets
-// will sell for isn't known until they do.
+// Both come back around the event: that's when tickets sell and platforms pay.
+// So the timeline is the EVENT month, and recording a sale moves money from the
+// first kind to the second at the price it sold for — a sale above cost makes
+// the month grow. A payout still owed for an event already played is due now
+// and sits in the current month.
+//
+// The exception is an event paid on transfer (marked early payout, see
+// earlyEvents()): its payout can land any day, so the sold part sits in the
+// current month too, while the unsold tickets stay on the event month. Such a
+// row can show up in two months.
 // ─────────────────────────────────────────────────────────────
+
+/**
+ * One row's part in a month: its unsold stock at cost and its payout due.
+ * `early`: the payout was pulled ahead of a later event month because the
+ * event pays on transfer.
+ */
+export type StockRow = { t: Ticket; unsold: number; due: number; early: boolean };
 
 export type StockBucket = {
   key: string;
   label: string;
-  cost: number;      // unsold tickets, at what was paid for them
-  batches: number;   // rows with something unsold
-  tickets: number;   // unsold tickets
-  rows: Ticket[];    // the batches, biggest first
+  unsold: number;    // unsold tickets, at what was paid for them
+  due: number;       // sold, payout not in yet — at the sale price
+  total: number;     // unsold + due: what comes back this month
+  tickets: number;   // unsold tickets on counted batches (a bulk buy has no count)
+  rows: StockRow[];  // what's behind it, biggest first
 };
+
+/** Stock that can't sit on the timeline, named rather than dropped. */
+export type StockLeftover = { cost: number; batches: number; rows: Ticket[] };
 
 export type StockPipeline = {
   /** From the current month on, gap-filled so the axis is real time. */
   upcoming: StockBucket[];
   total: number;
+  unsold: number;
+  due: number;
   /** Unsold tickets for events already played: unlikely to come back. */
   past: StockLeftover;
   /** Unsold rows with no event date to place them by. */
   undated: StockLeftover;
 };
 
-/** Stock that can't sit on the timeline, named rather than dropped. */
-export type StockLeftover = { cost: number; batches: number; rows: Ticket[] };
-
-export function stockByEventMonth(tickets: Ticket[], nowKey: string): StockPipeline {
+export function stockByEventMonth(tickets: Ticket[], today: string = todayISO()): StockPipeline {
+  const nowKey = today.slice(0, 7);
   const acc = new Map<string, StockBucket>();
+  const blank = (key: string): StockBucket => ({
+    key, label: monthLabel(key), unsold: 0, due: 0, total: 0, tickets: 0, rows: [],
+  });
   const past: StockLeftover = { cost: 0, batches: 0, rows: [] };
   const undated: StockLeftover = { cost: 0, batches: 0, rows: [] };
+  const early = earlyEvents(tickets);
+  const add = (k: string, t: Ticket, unsold: number, due: number, early: boolean) => {
+    const b = acc.get(k) ?? acc.set(k, blank(k)).get(k)!;
+    b.unsold += unsold;
+    b.due += due;
+    b.total += unsold + due;
+    if (unsold > 0 && !isBulk(t)) b.tickets += Math.max(0, t.qty_total - t.qty_sold);
+    b.rows.push({ t, unsold, due, early });
+  };
+
   for (const t of tickets) {
-    const cost = unsoldCost(t);
-    if (cost <= 0) continue;
+    const unsold = unsoldCost(t, today);
+    const due = payoutDue(t);
+    if (unsold <= 0 && due <= 0) continue;
     const key = monthKeyOf(t.event_date);
-    if (!key || key < nowKey) {
+    // Stock sits on its event month if that's still ahead; otherwise it can't
+    // be placed and is named apart.
+    const barKey = key !== null && key >= nowKey ? key : null;
+    if (unsold > 0 && !barKey) {
       const aside = key ? past : undated;
-      aside.cost += cost;
+      aside.cost += unsold;
       aside.batches++;
       aside.rows.push(t);
-      continue;
     }
-    const b = acc.get(key) ?? acc.set(key, {
-      key, label: monthLabel(key), cost: 0, batches: 0, tickets: 0, rows: [],
-    }).get(key)!;
-    b.cost += cost;
-    b.batches++;
-    b.tickets += Math.max(0, t.qty_total - t.qty_sold);
-    b.rows.push(t);
+    const inBar = barKey ? unsold : 0;
+    if (inBar <= 0 && due <= 0) continue;
+    // The payout comes with its event, unless that's over or undated (owed
+    // now) or the event pays on transfer (could land any day now).
+    const dueKey = barKey && !early.has(eventKey(t)) ? barKey : nowKey;
+    if (dueKey === barKey) {
+      add(dueKey, t, inBar, due, false);
+    } else {
+      if (inBar > 0 && barKey) add(barKey, t, inBar, 0, false);
+      if (due > 0) add(dueKey, t, 0, due, barKey !== null);
+    }
   }
-  const upcoming = fillGaps([...acc.keys()]).map((k) => acc.get(k) ?? {
-    key: k, label: monthLabel(k), cost: 0, batches: 0, tickets: 0, rows: [],
-  });
-  for (const b of upcoming) b.rows.sort((x, y) => unsoldCost(y) - unsoldCost(x));
-  const total = upcoming.reduce((a, b) => a + b.cost, 0);
-  return { upcoming, total, past, undated };
+
+  // The axis starts this month, so "nothing comes back until March" reads as
+  // the empty months it is.
+  const upcoming = acc.size === 0 ? [] : fillGaps([nowKey, ...acc.keys()]).map((k) => acc.get(k) ?? blank(k));
+  for (const b of upcoming) b.rows.sort((x, y) => y.unsold + y.due - (x.unsold + x.due));
+  const sum = (f: (b: StockBucket) => number) => upcoming.reduce((a, b) => a + f(b), 0);
+  return {
+    upcoming,
+    total: sum((b) => b.total),
+    unsold: sum((b) => b.unsold),
+    due: sum((b) => b.due),
+    past,
+    undated,
+  };
 }

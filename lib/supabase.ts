@@ -76,6 +76,7 @@ export type SaleFill = {
   source?: string;
   ref?: string | null;  // the platform's sale code, e.g. Seatiks "5865F799" — what payouts list
   paid?: boolean;       // this sale's payout has landed (a row is paid when all its sales are)
+  early?: boolean;      // paid once the tickets are transferred, not after the event — see earlyEvents()
 };
 
 /** Roll a fills list up into the row aggregates. */
@@ -208,19 +209,106 @@ export function pricePerTicket(t: Pick<Ticket, "buy_price" | "qty_total">): numb
 //
 // Fully sold → sell − buy (qty_sold/qty_total = 1). Nothing sold → 0, not −buy.
 // This is also the Postgres `profit` generated column; keep the two in step.
-type ProfitInput = Pick<Ticket, "buy_price" | "sell_price" | "qty_sold" | "qty_total">;
+type ProfitInput = Pick<Ticket, "buy_price" | "sell_price" | "qty_sold" | "qty_total" | "event_date">;
 
-export function realizedCost(t: Pick<Ticket, "buy_price" | "qty_sold" | "qty_total">): number {
-  return t.qty_total > 0 ? (t.buy_price * t.qty_sold) / t.qty_total : 0;
+// ── Bulk buys ─────────────────────────────────────────────────────────
+// A big buy for one event — a pile of tickets for one price — where counting
+// them isn't worth the typing. Stored as qty_total = 0: no count, so sales can
+// keep coming without the row ever filling up, and qty_sold is simply how many
+// have sold so far.
+//
+// With no count there's no per-ticket cost, so the pro-rata rule above can't
+// apply. The cost is paid back first instead:
+//
+//   event still ahead   realized cost = min(buy_price, sales so far)
+//                       → profit 0 until the sales cover what was paid, and
+//                         everything above that is profit;
+//   event played        realized cost = buy_price
+//                       → the final result, sales − cost, a loss included.
+//
+// So a bulk buy never shows a loss it hasn't made, nor a profit it hasn't.
+// (The Postgres `profit` column divides by nullif(qty_total, 0) and reads NULL
+// for these rows; nothing in the app reads it.)
+export function isBulk(t: Pick<Ticket, "qty_total">): boolean {
+  return t.qty_total <= 0;
 }
 
-export function realizedProfit(t: ProfitInput): number {
-  return t.sell_price - realizedCost(t);
+/**
+ * A purchase a sale can be linked into: not itself an unlinked sale, and with
+ * room for one more: tickets left, or a bulk buy, which has no count to fill.
+ * Its date and section don't matter: one row may cover several dates of a tour.
+ */
+export function canTakeSale(t: Pick<Ticket, "needs_review" | "qty_sold" | "qty_total">): boolean {
+  return !t.needs_review && (isBulk(t) || t.qty_sold < t.qty_total);
 }
 
-export function realizedRoi(t: ProfitInput): number {
-  const cost = realizedCost(t);
-  return cost > 0 ? (realizedProfit(t) / cost) * 100 : 0;
+/** The event is over: its date is before today. A row with no date isn't. */
+export function eventPlayed(t: Pick<Ticket, "event_date">, today = todayISO()): boolean {
+  return !!t.event_date && t.event_date.slice(0, 10) < today;
+}
+
+// ── Early payout ──────────────────────────────────────────────────────
+// Most sales are paid a few days after the event. Some platforms pay once the
+// tickets have been transferred instead, and for an event whose transfer is
+// already open that can be months sooner. An event marked "early payout" has
+// its sold-but-unpaid money counted as coming back now, not in its month. Its
+// unsold tickets stay on the event month: that's the latest they can sell.
+//
+// The mark is per EVENT (rows with the same name on the same day), because
+// that's what pays early. It's stored on the sales (SaleFill.early), not in a
+// column of its own: a new column means running SQL in Supabase by hand, and
+// the sales are what it's about. One marked sale marks the event, so a batch
+// that hadn't sold yet when the event was marked, or a sale the poller adds
+// later, is covered without a mark of its own.
+
+/** Rows of one event: the same name (case and spacing aside) on the same day. */
+export function eventKey(t: Pick<Ticket, "event_name" | "event_date">): string {
+  const name = (t.event_name ?? "").toLowerCase().split(" ").filter(Boolean).join(" ");
+  return name + "|" + (t.event_date ?? "").slice(0, 10);
+}
+
+/** Events paid on transfer, as eventKey()s: those with any sale marked early. */
+export function earlyEvents(rows: Pick<Ticket, "event_name" | "event_date" | "sales">[]): Set<string> {
+  const out = new Set<string>();
+  for (const t of rows) if ((t.sales ?? []).some((f) => f.early === true)) out.add(eventKey(t));
+  return out;
+}
+
+/** The same sales with the early mark put on each, or taken off. */
+export function withEarly(fills: SaleFill[] | null | undefined, on: boolean): SaleFill[] {
+  return (fills ?? []).map((f) => {
+    const next = { ...f };
+    if (on) next.early = true;
+    else delete next.early;
+    return next;
+  });
+}
+
+/** A sold row's unpaid money is owed now: its event is over or undated, or it pays on transfer. */
+export function payoutDueNow(t: Pick<Ticket, "event_date">, early: boolean, today = todayISO()): boolean {
+  return early || !t.event_date || eventPlayed(t, today);
+}
+
+/** How much of a bulk buy's cost its sales have paid back so far, 0–1. */
+export function costBack(t: Pick<Ticket, "buy_price" | "sell_price">): number {
+  return t.buy_price > 0 ? Math.min(1, Math.max(0, t.sell_price) / t.buy_price) : 0;
+}
+
+export function realizedCost(t: ProfitInput, today = todayISO()): number {
+  if (isBulk(t)) {
+    if (t.qty_sold <= 0 && t.sell_price <= 0) return 0; // nothing sold: it's all still stock
+    return eventPlayed(t, today) ? t.buy_price : Math.min(t.buy_price, t.sell_price);
+  }
+  return (t.buy_price * t.qty_sold) / t.qty_total;
+}
+
+export function realizedProfit(t: ProfitInput, today = todayISO()): number {
+  return t.sell_price - realizedCost(t, today);
+}
+
+export function realizedRoi(t: ProfitInput, today = todayISO()): number {
+  const cost = realizedCost(t, today);
+  return cost > 0 ? (realizedProfit(t, today) / cost) * 100 : 0;
 }
 
 // ── Open investment: money still out ──────────────────────────────────
@@ -240,10 +328,8 @@ export function realizedRoi(t: ProfitInput): number {
 // Nothing sold → the whole buy_price. Fully sold and paid → 0. Note this is a
 // balance (what's out NOW), not a flow over a window — see the caller for why it
 // deliberately ignores the period tabs.
-export function tiedUpCost(
-  t: Pick<Ticket, "buy_price" | "qty_sold" | "qty_total" | "paid_out">
-): number {
-  const out = t.buy_price - (t.paid_out ? realizedCost(t) : 0);
+export function tiedUpCost(t: ProfitInput & Pick<Ticket, "paid_out">, today = todayISO()): number {
+  const out = t.buy_price - (t.paid_out ? realizedCost(t, today) : 0);
   // Guard against a row whose qty_sold exceeds qty_total (a linked sale can
   // overshoot), which would otherwise make the balance negative.
   return out > 0 ? out : 0;
@@ -258,26 +344,35 @@ export function tiedUpCost(
  * figure beside it (which never filtered) stayed put. Two numbers about the same
  * money, computed over different sets, is how a header stops being believable.
  */
-export function awaitingPayout(rows: Ticket[]): { total: number; count: number } {
+export function awaitingPayout(
+  rows: Ticket[],
+  today = todayISO()
+): { total: number; count: number; now: number } {
+  const early = earlyEvents(rows);
   let total = 0;
   let count = 0;
+  let now = 0; // the part that can be chased today — see payoutDueNow()
   for (const t of rows) {
     if (t.qty_sold <= 0 || t.paid_out) continue;
     total += t.sell_price;
     count++;
+    if (payoutDueNow(t, early.has(eventKey(t)), today)) now += t.sell_price;
   }
-  return { total, count };
+  return { total, count, now };
 }
 
 /** Total still tied up, plus how many of those rows have no known cost. */
-export function openInvestment(rows: Ticket[]): { total: number; unpriced: number } {
+export function openInvestment(rows: Ticket[], today = todayISO()): { total: number; unpriced: number } {
   let total = 0;
   let unpriced = 0;
   for (const t of rows) {
     // A row is exposed while anything is unsold, or it sold and isn't paid yet.
-    const exposed = t.qty_sold < t.qty_total || !t.paid_out;
+    // A bulk buy has no count to run out of: it's exposed until its sales have
+    // paid the cost back.
+    const left = isBulk(t) ? realizedCost(t, today) < t.buy_price : t.qty_sold < t.qty_total;
+    const exposed = left || !t.paid_out;
     if (!exposed) continue;
-    if (t.buy_price > 0) total += tiedUpCost(t);
+    if (t.buy_price > 0) total += tiedUpCost(t, today);
     else unpriced++; // cost unknown → can't be counted, but must be admitted
   }
   return { total, unpriced };

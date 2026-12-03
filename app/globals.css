@@ -49,6 +49,8 @@
      reads as profit (blue) or loss (red). */
   --stock: #9887ef;
   --stock-dim: rgba(152, 135, 239, 0.14);
+  /* Sold, payout not in yet — stacked under the stock (dark slot 3). */
+  --due: #00a888;
 
   --radius-sm: 7px;
   --radius: 10px;
@@ -666,7 +668,7 @@ input.search:not([type="checkbox"]):not([type="radio"]) {
 .detail-line:last-child { border-bottom: none; }
 .detail-when { flex: 0 0 88px; color: var(--text-3); }
 .detail-what { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.detail-qty { flex: 0 0 44px; color: var(--text-3); }
+.detail-qty { flex: 0 0 52px; color: var(--text-3); white-space: nowrap; }
 .detail-line .nums:not(.detail-when):not(.detail-qty) { flex: 0 0 74px; text-align: right; }
 
 @media (max-width: 720px) {
@@ -704,7 +706,7 @@ input.search:not([type="checkbox"]):not([type="radio"]) {
 .kpi-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 
 /* ═══ Money in tickets (stock by event month) ═══════════════════════════ */
-.stock-card { margin-bottom: 4px; scroll-margin-top: 18px; }
+.stock-card { margin: 14px 0 16px; scroll-margin-top: 18px; }
 .stock-card figcaption.cap-split { flex-wrap: wrap; }
 .stock-total { flex: 0 0 auto; text-align: right; }
 .stock-total .chart-sub { display: block; margin-top: 3px; }
@@ -740,6 +742,86 @@ input.search:not([type="checkbox"]):not([type="radio"]) {
 }
 .stock-foot strong { color: var(--text-2); font-weight: 600; }
 .stock-hint { color: var(--text-4); margin-left: auto; white-space: nowrap; }
+
+/* Legend: two series, each saying how it's valued. Swatches carry identity;
+   the words stay in the text inks. */
+.chart-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 9px; color: var(--text-2); font-size: 12px; }
+.chart-legend > span { display: inline-flex; align-items: center; }
+.sw { display: inline-block; flex: 0 0 9px; width: 9px; height: 9px; border-radius: 2px; margin-right: 7px; }
+.sw-due { background: var(--due); }
+.sw-unsold { background: var(--stock); }
+.stock-tip .sw { width: 8px; height: 8px; margin-right: 6px; vertical-align: 0; }
+.stock-detail .detail-cols {
+  padding-top: 0; color: var(--text-4); font-size: 10.5px; font-weight: 650;
+  text-transform: uppercase; letter-spacing: 0.06em;
+}
+.stock-detail .detail-cols .nums { display: inline-flex; align-items: center; justify-content: flex-end; }
+
+/* Bulk buy: a pile of tickets on one row, no count. */
+.bulk-box {
+  display: flex; align-items: flex-start; gap: 10px; cursor: pointer;
+  margin-top: 16px; padding: 12px 14px; border-radius: var(--radius);
+  border: 1px solid var(--border-strong); background: var(--inset);
+  color: var(--text-2); font-size: 13px;
+}
+.bulk-box input { margin-top: 2px; flex: 0 0 auto; }
+.bulk-box strong { display: block; color: var(--text); font-weight: 600; }
+.bulk-sub { display: block; margin-top: 3px; color: var(--text-3); font-size: 12px; line-height: 1.5; }
+.bulk-box.is-on { border-color: rgba(152, 135, 239, 0.55); background: var(--stock-dim); }
+.bulk-box.is-on input[type="checkbox"]:checked { background: var(--stock); border-color: var(--stock); }
+.bulk-tag {
+  margin-left: 6px; padding: 1px 6px; border-radius: 999px; vertical-align: 1px;
+  background: var(--stock-dim); border: 1px solid rgba(152, 135, 239, 0.35); color: #c9bff8;
+  font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+}
+.bulk-count { white-space: nowrap; }
+
+/* Early payout: paid once the tickets are transferred. Aqua is the hue of
+   "sold · payout due" in the Money-in-tickets chart, the money it moves. */
+.payout-box.is-on { border-color: rgba(0, 168, 136, 0.55); background: rgba(0, 168, 136, 0.08); }
+.payout-box.is-on input[type="checkbox"]:checked { background: var(--due); border-color: var(--due); }
+.bulk-box.is-disabled { cursor: default; }
+.bulk-box.is-disabled strong { color: var(--text-2); }
+.early-tag {
+  margin-left: 6px; padding: 1px 6px; border-radius: 999px; vertical-align: 1px; white-space: nowrap;
+  background: rgba(0, 168, 136, 0.12); border: 1px solid rgba(0, 168, 136, 0.4); color: #7fdcc6;
+  font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+}
+.detail-what .early-tag { margin: 0 6px 0 0; }
+.bulk-count .bulk-tag:first-child { margin-left: 0; }
+
+/* ── Drag a REVIEW sale onto its purchase ──────────────────────────────
+   The grip says "this moves"; while a sale is held, every purchase that can
+   take it is tinted, and the one under the pointer says so outright. */
+.drag-grip {
+  display: inline-block; width: 8px; height: 12px; margin-right: 7px; vertical-align: -1px;
+  background-image: radial-gradient(circle, var(--text-3) 1.1px, transparent 1.4px);
+  background-size: 4px 4px;
+}
+.table tbody tr.can-drag td { cursor: grab; }
+.table tbody tr.is-dragging td { opacity: 0.45; }
+.table tbody tr.drop-ok td { background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
+.table tbody tr.drop-ok td:first-child { box-shadow: inset 3px 0 0 0 color-mix(in srgb, var(--accent) 50%, transparent); }
+.table tbody tr.drop-over td { background: color-mix(in srgb, var(--accent) 20%, var(--panel)); }
+.table tbody tr.drop-over td:first-child { box-shadow: inset 3px 0 0 0 var(--accent); }
+.table tbody tr.drop-over .event-name::after {
+  content: "drop to link"; margin-left: 8px; padding: 1px 7px; border-radius: 999px; vertical-align: 1px;
+  background: var(--accent); color: #fff; white-space: nowrap;
+  font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+}
+.drag-ghost {
+  position: fixed; top: -1000px; left: -1000px; max-width: 360px; padding: 6px 10px; border-radius: 8px;
+  background: var(--panel-3); border: 1px solid var(--accent); color: var(--text);
+  font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dnd-hint { margin: -4px 0 12px; color: var(--text-3); font-size: 12.5px; line-height: 1.5; }
+.dnd-hint strong { color: var(--text-2); }
+/* A finger can't drag a table row: on touch screens, Link on Review does it. */
+@media (hover: none) {
+  .dnd-hint, .drag-grip { display: none; }
+}
+.link-hint { margin-top: 12px; color: var(--text-3); font-size: 12px; line-height: 1.5; }
+.link-hint strong { color: var(--text-2); }
 
 @media (max-width: 720px) {
   /* Once the total drops under the title it reads left, with the title. */

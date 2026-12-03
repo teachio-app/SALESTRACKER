@@ -1,7 +1,9 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { type Ticket, realizedProfit, filterByPeriod, openInvestment, awaitingPayout } from "@/lib/supabase";
+import {
+  type Ticket, realizedProfit, filterByPeriod, openInvestment, awaitingPayout, canTakeSale,
+} from "@/lib/supabase";
 import { useDash } from "../DashContext";
 import PeriodTabs from "../PeriodTabs";
 import TicketsTable from "../TicketsTable";
@@ -53,6 +55,12 @@ export default function EventsPage() {
       return tokens.every((tok) => h.includes(tok));
     });
   }, [searching, tickets, inPeriod, tokens, index]);
+
+  // A search that brings up a REVIEW sale and a purchase that can take it is
+  // the moment to say the sale can be dragged onto it (see TicketsTable).
+  const canLink = searching
+    && shown.some((t) => t.needs_review && t.qty_sold > 0)
+    && shown.some(canTakeSale);
 
   const priced = inPeriod.filter((t) => t.qty_sold > 0 && t.buy_price > 0);
   const totalProfit = priced.reduce((s, t) => s + realizedProfit(t), 0);
@@ -131,6 +139,13 @@ export default function EventsPage() {
         {searching && <span className="search-count">{shown.length} found</span>}
         <ExportButtons rows={shown} scope={exportScope} />
       </div>
+      {canLink && (
+        <div className="dnd-hint">
+          <span className="drag-grip" aria-hidden />
+          Drag a <strong>REVIEW</strong> sale onto its purchase to link them: the purchase keeps its buy price,
+          the sale adds its tickets and price. Different dates or sections are fine.
+        </div>
+      )}
 
       {error && (
         <div className="error-banner">

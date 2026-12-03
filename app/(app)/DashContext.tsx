@@ -26,6 +26,14 @@ export type DashCtx = {
   openLink: (reviewRow: Ticket) => void;
   /** Merge a flagged sale into an existing purchase, then drop the sale row. */
   linkSale: (reviewRow: Ticket, purchase: Ticket) => Promise<void>;
+  /** Events paid on transfer, as eventKey()s — see earlyEvents(). */
+  earlyEvents: Set<string>;
+  /**
+   * Mark events (eventKey()s) as paid on transfer, or not. Goes onto every
+   * sale of their rows; rows with no sale have nothing to carry it and are
+   * covered by the event's other rows. exceptId skips a row saved separately.
+   */
+  setPayoutEarly: (keys: string[], on: boolean, exceptId?: string) => Promise<void>;
 
   // ── Bulk actions on a table selection ──
   // One request for the whole set, not one per row: a half-finished loop over

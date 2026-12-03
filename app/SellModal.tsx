@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { type Ticket, saleTotals } from "@/lib/supabase";
+import { type Ticket, saleTotals, isBulk } from "@/lib/supabase";
 
 // Quick "record a sale" — APPENDS a fill to the batch's sales, so selling part
 // of a batch now and the rest later (at a different price) just adds another
@@ -20,9 +20,11 @@ export default function SellModal({
   onClose: () => void;
 }) {
   const already = saleTotals(ticket.sales);
-  const remaining = Math.max(0, ticket.qty_total - already.qty);
+  // A bulk buy has no count to run out of: any number of sales, one at a time.
+  const bulk = isBulk(ticket);
+  const remaining = bulk ? 0 : Math.max(0, ticket.qty_total - already.qty);
   const [amountText, setAmountText] = useState("");
-  const [qty, setQty] = useState(remaining || ticket.qty_total);
+  const [qty, setQty] = useState(bulk ? 1 : remaining || ticket.qty_total);
 
   const amount = toNum(amountText);
   const perTicket = qty > 0 ? amount / qty : 0;
@@ -37,7 +39,7 @@ export default function SellModal({
       id: ticket.id,
       sales: fills,
       sell_price: t.amount,
-      qty_sold: Math.min(ticket.qty_total, t.qty),
+      qty_sold: bulk ? t.qty : Math.min(ticket.qty_total, t.qty),
       status: "sold",
     });
   }
@@ -53,13 +55,17 @@ export default function SellModal({
         <div className="modal-body">
           <p className="modal-lede">
             {ticket.event_name}
-            {already.qty > 0 && <> · <span className="unknown">{already.qty}/{ticket.qty_total} already sold</span></>}
+            {already.qty > 0 && (
+              <> · <span className="unknown">
+                {bulk ? `${already.qty} sold so far` : `${already.qty}/${ticket.qty_total} already sold`}
+              </span></>
+            )}
           </p>
 
           <div className="grid-3">
             <label className="field">
               <span className="field-label">Qty this sale</span>
-              <input type="number" min={1} max={remaining || ticket.qty_total} value={qty}
+              <input type="number" min={1} max={bulk ? undefined : remaining || ticket.qty_total} value={qty}
                      onChange={(e) => setQty(Math.max(1, +e.target.value))} />
             </label>
             <label className="field">
@@ -74,7 +80,9 @@ export default function SellModal({
           </div>
 
           <div className="sell-preview">
-            {remaining > 0 && qty >= remaining
+            {bulk ? (
+              <BulkPreview ticket={ticket} soldQty={already.qty + qty} sales={already.amount + amount} />
+            ) : remaining > 0 && qty >= remaining
               ? <span>This completes the batch ({ticket.qty_total}/{ticket.qty_total}).</span>
               : <span>After this: <strong>{Math.min(ticket.qty_total, already.qty + qty)}/{ticket.qty_total}</strong> sold.</span>}
           </div>
@@ -86,5 +94,21 @@ export default function SellModal({
         </footer>
       </div>
     </div>
+  );
+}
+
+/** Where a bulk buy stands after this sale: how much of the cost is back. */
+function BulkPreview({ ticket, soldQty, sales }: { ticket: Ticket; soldQty: number; sales: number }) {
+  const cost = ticket.buy_price;
+  const f = (n: number) => Math.round(n).toLocaleString("en-US");
+  if (cost <= 0) return <span>After this: <strong>{soldQty}</strong> sold · {f(sales)} {ticket.currency}</span>;
+  const over = sales - cost;
+  return (
+    <span>
+      After this: <strong>{soldQty}</strong> sold · {f(sales)} of the {f(cost)} paid
+      {over >= 0
+        ? <> — cost covered, <strong>+{f(over)}</strong> profit so far</>
+        : <> — {Math.round((sales / cost) * 100)}% of the cost back</>}
+    </span>
   );
 }

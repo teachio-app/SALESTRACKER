@@ -13,6 +13,7 @@ import {
   realizedRoi,
   pricePerTicket,
   signedAmount,
+  isBulk,
 } from "@/lib/supabase";
 
 const STATUS: Record<Ticket["status"], string> = {
@@ -46,11 +47,11 @@ const CSV_COLUMNS: Col[] = [
   { header: "Section", value: (t) => t.section ?? "" },
   { header: "Row", value: (t) => t.seat_row ?? "" },
   { header: "Seats", value: (t) => t.seats ?? "" },
-  { header: "Qty total", value: (t) => String(t.qty_total), num: true },
+  { header: "Qty total", value: (t) => (isBulk(t) ? "bulk" : String(t.qty_total)), num: true },
   { header: "Qty sold", value: (t) => String(t.qty_sold), num: true },
   { header: "Status", value: (t) => STATUS[t.status] },
   { header: "Buy total", value: (t) => money(t.buy_price), num: true },
-  { header: "Buy per ticket", value: (t) => money(pricePerTicket(t)), num: true },
+  { header: "Buy per ticket", value: (t) => (isBulk(t) ? "" : money(pricePerTicket(t))), num: true },
   { header: "Sell total", value: (t) => money(t.sell_price), num: true },
   { header: "Profit", value: profitStr, num: true },
   { header: "ROI", value: roiStr, num: true },
@@ -70,7 +71,7 @@ const PDF_COLUMNS: Col[] = [
   { header: "Date", value: (t) => t.event_date ?? "" },
   { header: "Location", value: (t) => t.location ?? "" },
   { header: "Seat", value: seatLine },
-  { header: "Sold", value: (t) => `${t.qty_sold}/${t.qty_total}`, num: true },
+  { header: "Sold", value: (t) => (isBulk(t) ? (t.qty_sold > 0 ? `${t.qty_sold} (bulk)` : "bulk") : `${t.qty_sold}/${t.qty_total}`), num: true },
   { header: "Status", value: (t) => STATUS[t.status] },
   { header: "Buy", value: (t) => (t.buy_price ? money(t.buy_price) : ""), num: true },
   { header: "Sell", value: (t) => (t.sell_price ? money(t.sell_price) : ""), num: true },

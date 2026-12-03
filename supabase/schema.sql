@@ -86,6 +86,9 @@ alter table tickets add column if not exists flag_note      text;
 -- TOTAL for that fill. sell_price / qty_sold on the row stay as the aggregates
 -- (app keeps them in step), so the generated profit column and all filters keep
 -- working; this column just holds the itemised detail so it can be edited.
+-- A fill may also carry paid (its payout landed) and early (its event pays once
+-- the tickets are transferred, not after the event; see earlyEvents() in
+-- lib/supabase.ts). Both are set by the app, no schema change needed.
 alter table tickets add column if not exists sales          jsonb not null default '[]';
 
 -- One-time seed: turn each already-sold row's aggregate into a single fill, so

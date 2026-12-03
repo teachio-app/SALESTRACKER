@@ -1,7 +1,9 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { type Ticket, realizedProfit, realizedRoi } from "@/lib/supabase";
+import {
+  type Ticket, realizedProfit, realizedRoi, isBulk, costBack, eventPlayed, eventKey, canTakeSale,
+} from "@/lib/supabase";
 import Icon from "@/app/Icon";
 import { useDash } from "./DashContext";
 
@@ -23,7 +25,7 @@ function value(t: Ticket, key: SortKey): number | string {
   switch (key) {
     case "event": return (t.event_name ?? "").toLowerCase();
     case "date": return t.event_date ?? "";
-    case "sold": return t.qty_total ? t.qty_sold / t.qty_total : 0;
+    case "sold": return isBulk(t) ? costBack(t) : t.qty_total ? t.qty_sold / t.qty_total : 0;
     case "buy": return t.buy_price;
     case "sell": return t.sell_price;
     case "profit": return realizedProfit(t);
@@ -35,13 +37,53 @@ function value(t: Ticket, key: SortKey): number | string {
 export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[]; showLink?: boolean }) {
   const {
     remove, setStatus, togglePaid, toggleFlag, openEdit, openSell, copyRow, openLink, save,
-    removeMany, patchMany,
+    removeMany, patchMany, earlyEvents, setPayoutEarly, linkSale,
   } = useDash();
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "date", dir: 1 });
   const [picked, setPicked] = useState<Set<string>>(new Set());
   // Anchor for shift-click, so a range can be selected the way every other
   // table on a computer does it.
   const anchor = useRef<string | null>(null);
+
+  // ── Drag a sale onto its purchase ──
+  // A REVIEW row is a sale the poller couldn't seat-match. Dropped on a
+  // purchase, the two merge (linkSale): the purchase keeps its buy price, the
+  // sale brings its count and price, and the REVIEW row goes. Dates and
+  // sections needn't agree: one purchase can cover every date of a tour.
+  // Mouse only; on a phone the Link button on the Review page does the same.
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overId, setOverId] = useState<string | null>(null);
+  const dragging = dragId ? rows.find((t) => t.id === dragId) ?? null : null;
+  const canDrag = (t: Ticket) => t.needs_review && t.qty_sold > 0;
+
+  function startDrag(e: React.DragEvent<HTMLTableRowElement>, t: Ticket) {
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", t.event_name); // Firefox won't drag without data
+    // A small label under the pointer rather than a picture of the whole row.
+    const ghost = document.createElement("div");
+    ghost.className = "drag-ghost";
+    ghost.textContent = t.qty_sold + " × " + t.event_name + " · " + t.sell_price.toFixed(2) + " " + t.currency;
+    document.body.appendChild(ghost);
+    e.dataTransfer.setDragImage(ghost, 16, 16);
+    setTimeout(() => ghost.remove(), 0);
+    setDragId(t.id);
+  }
+  function endDrag() {
+    setDragId(null);
+    setOverId(null);
+  }
+  async function dropOn(purchase: Ticket) {
+    const sale = dragging;
+    endDrag();
+    if (!sale) return;
+    // It merges two rows and deletes one, so say exactly what goes where.
+    const what = sale.qty_sold + " × " + sale.event_name + (sale.event_date ? " (" + sale.event_date + ")" : "")
+      + " for " + sale.sell_price.toFixed(2) + " " + sale.currency;
+    const into = purchase.event_name + (purchase.event_date ? " (" + purchase.event_date + ")" : "")
+      + ", bought for " + purchase.buy_price.toFixed(2);
+    if (!confirm("Link this sale to the purchase?\n\n" + what + "\n→ " + into)) return;
+    await linkSale(sale, purchase);
+  }
 
   const sorted = useMemo(() => {
     const out = [...rows];
@@ -116,6 +158,18 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
             <option value="">Set status…</option>
             {Object.entries(STATUS_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
+          {/* Payout timing belongs to the event, so this sets it for the
+              events of the selected rows: all their rows, shown or not. */}
+          <select className="status-select" value="" aria-label="Set when the selected rows' events are paid out"
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v) bulk(async () => setPayoutEarly([...new Set(selected.map(eventKey))], v === "early"));
+                    e.target.value = "";
+                  }}>
+            <option value="">Payout…</option>
+            <option value="early">Early — transfer open</option>
+            <option value="after">After the event</option>
+          </select>
           {/* The imported rows carry no purchase date — it was never in the
               export — so the only way it gets in is by hand. Doing that one row
               at a time across 150 rows is why this is here: search for an
@@ -174,11 +228,39 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
             const unsold = t.qty_sold === 0;
             const noCost = t.qty_sold > 0 && !t.buy_price;
             const noProfit = unsold || noCost;
+            // A bulk buy still paying its cost back has no profit yet — say how
+            // far it has got instead of printing a 0.
+            const paying = isBulk(t) && !noProfit && !eventPlayed(t) && t.sell_price < t.buy_price;
             const seat = seatLine(t);
             const isPicked = picked.has(t.id);
+            const draggable = canDrag(t);
+            // While a sale is held, every purchase that can take it lights up.
+            const target = !!dragging && dragging.id !== t.id && canTakeSale(t);
             return (
               <tr key={t.id}
-                  className={[t.flagged ? "is-flagged" : "", isPicked ? "is-picked" : ""].filter(Boolean).join(" ") || undefined}>
+                  className={[
+                    t.flagged ? "is-flagged" : "",
+                    isPicked ? "is-picked" : "",
+                    draggable ? "can-drag" : "",
+                    dragId === t.id ? "is-dragging" : "",
+                    target ? "drop-ok" : "",
+                    target && overId === t.id ? "drop-over" : "",
+                  ].filter(Boolean).join(" ") || undefined}
+                  draggable={draggable || undefined}
+                  onDragStart={draggable ? (e) => startDrag(e, t) : undefined}
+                  onDragEnd={draggable ? endDrag : undefined}
+                  onDragOver={target ? (e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (overId !== t.id) setOverId(t.id);
+                  } : undefined}
+                  onDragLeave={target ? (e) => {
+                    // Moving between this row's own cells isn't leaving it.
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setOverId((o) => (o === t.id ? null : o));
+                    }
+                  } : undefined}
+                  onDrop={target ? (e) => { e.preventDefault(); dropOn(t); } : undefined}>
                 <td className="pick-cell">
                   <input type="checkbox" className="paid-check" checked={isPicked}
                          onChange={(e) => toggleRow(t.id, (e.nativeEvent as MouseEvent).shiftKey)}
@@ -186,11 +268,18 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
                 </td>
                 <td>
                   <div className="event-name">
+                    {draggable && (
+                      <span className="drag-grip" aria-hidden
+                            title="Drag onto the purchase it belongs to, to link them" />
+                    )}
                     {t.needs_review && <span className="review-badge" title="Poller wasn't sure — check this">review</span>}
                     {t.flagged && (
                       <span className="flag-badge" title={t.flag_note ?? "Problem with this transaction"}>⚠ problem</span>
                     )}
                     {t.event_name}
+                    {earlyEvents.has(eventKey(t)) && (
+                      <span className="early-tag" title="Paid once the tickets are transferred, not after the event">early payout</span>
+                    )}
                   </div>
                   {t.flagged && t.flag_note && <div className="flag-note">{t.flag_note}</div>}
                   {t.order_ref && <div className="order-ref">#{t.order_ref}</div>}
@@ -201,10 +290,29 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
                   {seat && <div className="seat-line" title={seat}>{seat}</div>}
                 </td>
                 <td>
-                  <span className="nums">{t.qty_sold}/{t.qty_total}</span>
-                  <div className="progress">
-                    <div style={{ width: `${t.qty_total ? (t.qty_sold / t.qty_total) * 100 : 0}%` }} />
-                  </div>
+                  {isBulk(t) ? (
+                    <>
+                      {/* The column already says "Sold": the count and the tag are enough.
+                          Nothing sold yet: just the tag — a bulk buy has no count, so a
+                          0 there only reads like an empty batch. */}
+                      <span className="bulk-count">
+                        {t.qty_sold > 0 && <span className="nums">{t.qty_sold}</span>}
+                        <span className="bulk-tag" title="Bulk buy: no ticket count. The bar shows how much of the cost the sales have paid back.">bulk buy</span>
+                      </span>
+                      {t.qty_sold > 0 && (
+                        <div className="progress" title={`${Math.round(costBack(t) * 100)}% of the cost back`}>
+                          <div style={{ width: `${costBack(t) * 100}%` }} />
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <span className="nums">{t.qty_sold}/{t.qty_total}</span>
+                      <div className="progress">
+                        <div style={{ width: `${t.qty_total ? (t.qty_sold / t.qty_total) * 100 : 0}%` }} />
+                      </div>
+                    </>
+                  )}
                 </td>
                 <td>
                   <select className={"status-select is-" + t.status} value={t.status}
@@ -224,11 +332,16 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
                   )}
                 </td>
                 <td className="nums amount-col">{t.sell_price ? t.sell_price.toFixed(2) : "—"}</td>
-                <td className={"nums amount-col " + (noProfit ? "" : cls)}>
-                  {noProfit ? <span className="unknown">—</span> : profit.toFixed(2)}
+                <td className={"nums amount-col " + (noProfit || paying ? "" : cls)}>
+                  {noProfit ? <span className="unknown">—</span>
+                    : paying ? (
+                      <span className="unknown" title="The sales haven't covered the cost yet. Profit shows once they have.">
+                        {Math.round(costBack(t) * 100)}% back
+                      </span>
+                    ) : profit.toFixed(2)}
                 </td>
-                <td className={"nums amount-col " + (noProfit ? "" : cls)}>
-                  {noProfit ? <span className="unknown">—</span> : `${pct.toFixed(1)}%`}
+                <td className={"nums amount-col " + (noProfit || paying ? "" : cls)}>
+                  {noProfit || paying ? <span className="unknown">—</span> : `${pct.toFixed(1)}%`}
                 </td>
                 <td className="paid-cell">
                   {t.qty_sold > 0 ? (

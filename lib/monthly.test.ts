@@ -156,29 +156,101 @@ check("bought: everything paid that month", novB.invested, 9279 + 411 + 400);
 check("in stock: only the unsold part (9279 + 3 of 4 × 100)", novB.stock, 9279 + 300);
 check("the unsold batch puts nothing into profit", novB.ticketProfit, 674 - 411);
 check("totals carry the stock", monthTotals(nov).stock, 9279 + 300);
-check("unsold cost of a part-sold batch", unsoldCost({ buy_price: 400, qty_total: 4, qty_sold: 1 }), 300);
-check("an oversold row has nothing left in stock", unsoldCost({ buy_price: 100, qty_total: 1, qty_sold: 2 }), 0);
-check("an unpriced row has no stock to count", unsoldCost({ buy_price: 0, qty_total: 2, qty_sold: 0 }), 0);
+check("unsold cost of a part-sold batch", unsoldCost(ticket({ buy_price: 400, qty_total: 4, qty_sold: 1 })), 300);
+check("an oversold row has nothing left in stock", unsoldCost(ticket({ buy_price: 100, qty_total: 1, qty_sold: 2 })), 0);
+check("an unpriced row has no stock to count", unsoldCost(ticket({ buy_price: 0, qty_total: 2, qty_sold: 0 })), 0);
 
-console.log("\nwhere the stock comes back");
+console.log("\nwhere the money comes back");
+const TODAY = "2026-12-03";
 const pipe = stockByEventMonth([
-  ticket({ event_date: "2027-01-21", buy_price: 3000, qty_total: 1, qty_sold: 0 }),
-  ticket({ event_date: "2027-01-05", buy_price: 400, qty_total: 4, qty_sold: 1 }),
-  ticket({ event_date: "2027-03-02", buy_price: 500, qty_total: 1, qty_sold: 0 }),
-  ticket({ event_date: "2026-05-10", buy_price: 178, qty_total: 1, qty_sold: 0 }), // already played
-  ticket({ event_date: null, buy_price: 90, qty_total: 1, qty_sold: 0 }),          // no date
-  ticket({ event_date: "2027-01-30", buy_price: 999, qty_total: 1, qty_sold: 1 }), // sold out
-], "2026-12");
-check("months run from the first upcoming one, gaps filled", pipe.upcoming.map((b) => b.key), ["2027-01", "2027-02", "2027-03"]);
-check("January holds both unsold batches", pipe.upcoming[0].cost, 3000 + 300);
-check("...counted as tickets too", pipe.upcoming[0].tickets, 1 + 3);
-check("biggest batch first in the drill-down", pipe.upcoming[0].rows[0].buy_price, 3000);
-check("an empty month in between is zero, not missing", pipe.upcoming[1].cost, 0);
-check("total = the upcoming months only", pipe.total, 3800);
+  ticket({ event_date: "2027-01-21", buy_price: 3000, qty_total: 1, qty_sold: 0, sell_price: 0 }),
+  ticket({ event_date: "2027-01-05", buy_price: 400, qty_total: 4, qty_sold: 1, sell_price: 150 }), // part sold, unpaid
+  ticket({ event_date: "2027-03-02", buy_price: 500, qty_total: 1, qty_sold: 0, sell_price: 0 }),
+  ticket({ event_date: "2026-05-10", buy_price: 178, qty_total: 1, qty_sold: 0, sell_price: 0 }),   // played, unsold
+  ticket({ event_date: null, buy_price: 90, qty_total: 1, qty_sold: 0, sell_price: 0 }),            // no date
+  ticket({ event_date: "2027-01-30", buy_price: 999, qty_total: 1, qty_sold: 1, sell_price: 1200, paid_out: true }), // done
+  ticket({ event_date: "2026-11-20", buy_price: 200, qty_total: 1, qty_sold: 1, sell_price: 260 }),  // played, payout owed
+], TODAY);
+check("the axis starts this month, gaps filled", pipe.upcoming.map((b) => b.key), ["2026-12", "2027-01", "2027-02", "2027-03"]);
+check("a payout owed for a played event is due now", [pipe.upcoming[0].due, pipe.upcoming[0].unsold], [260, 0]);
+check("January: the unsold tickets at cost", pipe.upcoming[1].unsold, 3000 + 300);
+check("…plus the part already sold, at its sale price", pipe.upcoming[1].due, 150);
+check("…so January brings back both", pipe.upcoming[1].total, 3450);
+check("unsold tickets counted", pipe.upcoming[1].tickets, 1 + 3);
+check("biggest first in the drill-down", pipe.upcoming[1].rows[0].t.buy_price, 3000);
+check("an empty month in between is zero, not missing", pipe.upcoming[2].total, 0);
+check("totals: unsold, due, all", [pipe.unsold, pipe.due, pipe.total], [3800, 410, 4210]);
+check("sold and paid out: nothing left to come", pipe.upcoming.some((b) => b.rows.some((r) => r.t.buy_price === 999)), false);
 check("played events still unsold are named apart", [pipe.past.cost, pipe.past.batches], [178, 1]);
 check("…with the rows, so the page can say which", pipe.past.rows.map((r) => r.event_date), ["2026-05-10"]);
 check("rows with no event date are named apart", [pipe.undated.cost, pipe.undated.batches], [90, 1]);
-check("nothing in stock → nothing to chart", stockByEventMonth([], "2026-12").upcoming, []);
+check("nothing to come → nothing to chart", stockByEventMonth([], TODAY).upcoming, []);
+
+console.log("\nrecording a sale makes the month grow");
+const may = (rows: Ticket[]) => stockByEventMonth(rows, TODAY).upcoming.find((b) => b.key === "2027-05")!.total;
+const four = ticket({ event_date: "2027-05-13", buy_price: 400, qty_total: 4, qty_sold: 0, sell_price: 0 });
+const twoSold = { ...four, qty_sold: 2, sell_price: 300 }; // 2 of 4 for 300, against a cost of 200
+check("before: 400 in stock", may([four]), 400);
+check("after: 200 still in stock + 300 coming from the sale", may([twoSold]), 500);
+check("once paid out, only the stock is left to come", may([{ ...twoSold, paid_out: true }]), 200);
+
+console.log("\na bulk buy: no count, the sales pay the cost back first");
+const bulk = ticket({
+  purchase_date: "2026-11-26", event_date: "2027-05-13", buy_price: 9000,
+  qty_total: 0, qty_sold: 0, sell_price: 0, sold_at: null, status: "listed",
+});
+const bulkPart = { ...bulk, qty_sold: 6, sell_price: 4000, status: "sold" as const };
+const bulkOver = { ...bulkPart, qty_sold: 15, sell_price: 11000 };
+check("nothing sold: all of it in stock", unsoldCost(bulk, TODAY), 9000);
+check("part sold: in stock is the cost not paid back yet", unsoldCost(bulkPart, TODAY), 5000);
+check("…and its month brings back that stock plus the sales", may([bulkPart]), 9000);
+check("sales past the cost make the month grow", may([bulkOver]), 11000);
+check("once the event is played nothing is left in stock", unsoldCost(bulkPart, "2027-06-01"), 0);
+const bulkMonths = buildMonths([bulkPart], [], { today: TODAY });
+check("bought in November: 9000 out, 5000 still in stock",
+  [bulkMonths[0].key, bulkMonths[0].invested, bulkMonths[0].stock], ["2026-11", 9000, 5000]);
+check("no profit and no loss while the cost isn't back",
+  buildMonths([bulkPart], [], { today: TODAY }).find((b) => b.key === "2027-05")!.ticketProfit, 0);
+check("profit above the cost",
+  buildMonths([bulkOver], [], { today: TODAY }).find((b) => b.key === "2027-05")!.ticketProfit, 2000);
+check("after the event: the final result, a loss included",
+  buildMonths([bulkPart], [], { today: "2027-06-01" }).find((b) => b.key === "2027-05")!.ticketProfit, -5000);
+
+console.log("\nearly payout: the transfer is open, so the money comes now");
+const june = ticket({
+  event_name: "Pink", event_date: "2027-06-12", buy_price: 400, qty_total: 4, qty_sold: 2, sell_price: 300,
+  sales: [{ qty: 2, amount: 300 }],
+});
+const marked = { ...june, sales: [{ qty: 2, amount: 300, early: true }] };
+const afterEvent = stockByEventMonth([june], TODAY);
+const early = stockByEventMonth([marked], TODAY);
+const inJune = (p: typeof early) => p.upcoming.find((b) => b.key === "2027-06")!;
+check("by default the sale's payout waits for the event month", [inJune(afterEvent).due, inJune(afterEvent).unsold], [300, 200]);
+check("paid on transfer: the sale's payout is due this month",
+  [early.upcoming[0].key, early.upcoming[0].due, early.upcoming[0].unsold], ["2026-12", 300, 0]);
+check("…while the unsold tickets stay on the event month", [inJune(early).unsold, inJune(early).due], [200, 0]);
+check("…and only this month's part is tagged early",
+  [early.upcoming[0].rows.map((r) => r.early), inJune(early).rows.map((r) => r.early)], [[true], [false]]);
+check("the totals don't change, only when the money comes",
+  [early.total, early.due, early.unsold], [afterEvent.total, afterEvent.due, afterEvent.unsold]);
+const placed = (rows: Ticket[]) =>
+  stockByEventMonth(rows, TODAY).upcoming.filter((b) => b.total > 0).map((b) => [b.key, b.total]);
+// Another batch of the same event, still unsold when the event was marked.
+const batch2 = ticket({
+  event_name: "Pink", event_date: "2027-06-12", buy_price: 300, qty_total: 3, qty_sold: 0, sell_price: 0,
+});
+check("an unsold batch of an early event stays on the event month",
+  placed([marked, batch2]), [["2026-12", 300], ["2027-06", 500]]);
+check("once it sells, its payout is due now too, with no mark of its own",
+  placed([marked, { ...batch2, qty_sold: 1, sell_price: 150, sales: [{ qty: 1, amount: 150 }] }]),
+  [["2026-12", 450], ["2027-06", 400]]);
+check("another event's sales still wait for their own month",
+  placed([marked, { ...june, event_name: "Adele" }]), [["2026-12", 300], ["2027-06", 700]]);
+check("once paid out, only the stock is left, on the event month",
+  placed([{ ...marked, paid_out: true }]), [["2027-06", 200]]);
+const thisMonth = stockByEventMonth([{ ...marked, event_date: "2026-12-20" }], TODAY);
+check("an early event this month: one line in the list, not two",
+  [thisMonth.upcoming[0].rows.length, thisMonth.upcoming[0].rows[0].early], [1, false]);
 
 console.log(failed === 0 ? "\nAll checks passed.\n" : `\n${failed} check(s) FAILED.\n`);
 process.exit(failed === 0 ? 0 : 1);

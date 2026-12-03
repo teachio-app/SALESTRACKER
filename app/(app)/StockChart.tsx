@@ -1,25 +1,35 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Ticket } from "@/lib/supabase";
-import { stockByEventMonth, unsoldCost } from "@/lib/monthly";
+import { isBulk, type Ticket } from "@/lib/supabase";
+import { stockByEventMonth, type StockRow } from "@/lib/monthly";
 import { barPath, money as compact, ticks } from "@/app/ProfitChart";
 
 // ─────────────────────────────────────────────────────────────
-// Money in tickets — and when it comes back.
+// Money still to come back — and when.
 //
-// Buying is not a loss. It's money parked in tickets until the event, when they
-// sell and the payout follows. This chart is that money, at what was paid for
-// it, placed on the month the event is played — so a heavy month of buying
-// reads as "15k coming back in May", not as a hole in the profit.
+// Buying is not a loss: it's money parked in tickets until the event, when they
+// sell and the payout follows. This chart is that money on the month the event
+// is played, in two parts stacked in one column:
+//   • sold, payout due — at the sale price, the money actually coming (aqua);
+//   • unsold — at what was paid for it, the one figure known before it sells
+//     (violet).
+// Recording a sale moves money from the top part to the bottom one at the price
+// it sold for, so a sale above cost makes the month grow.
 //
-// Its own hue, not the profit blue: this is money waiting, not a result. Violet
-// is dark slot 7 of the validated palette (≥3:1 on the panel #111113). It is
-// never plotted beside the blue in one frame — the two are too close to tell
-// apart as two series of the same chart — so it lives in a card of its own.
+// A row marked "early payout" (paid once the tickets are transferred) has its
+// sold part in the current month instead: that money can land any day. Its
+// unsold part stays on the event month, so one row can sit in two months; the
+// drill-down tags the early part.
+//
+// Palette: aqua #00a888 (dark slot 3) under violet #9887ef (slot 7), validated
+// as an adjacent stacked pair on the panel #111113 — CVD ΔE 15.1, normal-vision
+// 23.7, both ≥3:1 — with a 2px surface gap between the two. Neither is the
+// profit blue or the loss red; those live in their own frames.
 // ─────────────────────────────────────────────────────────────
 
-const STOCK = "#9887ef";
+const DUE = "#00a888";
+const UNSOLD = "#9887ef";
 const GRID = "#232327";
 const BASELINE = "#3f3f46";
 const MUTED = "#8a8a94";
@@ -27,18 +37,29 @@ const INK = "#ededf0";
 
 const H = 230;
 const PAD = { top: 28, right: 8, bottom: 26, left: 44 };
-const TIP_W = 232;
+const GAP = 2;
+const TIP_W = 240;
 
 const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
-const left = (t: Ticket) => Math.max(0, t.qty_total - t.qty_sold);
 const names = (rows: Ticket[]) => {
   const uniq = [...new Set(rows.map((t) => t.event_name.trim()))];
   return uniq.slice(0, 3).join(", ") + (uniq.length > 3 ? ` +${uniq.length - 3} more` : "");
 };
+/** Square-ended block: the lower segment of a stack, under another one. */
+const block = (x: number, y: number, w: number, h: number) => `M${x},${y} h${w} v${h} h${-w} Z`;
 
-export default function StockChart({ tickets, nowKey }: { tickets: Ticket[]; nowKey: string }) {
-  const pipe = useMemo(() => stockByEventMonth(tickets, nowKey), [tickets, nowKey]);
+/** What a row is, in a word, for the drill-down. */
+function state(r: StockRow): string {
+  if (r.unsold <= 0) return "sold";
+  if (isBulk(r.t)) return "bulk";
+  const left = Math.max(0, r.t.qty_total - r.t.qty_sold);
+  return `${left} left`;
+}
+
+export default function StockChart({ tickets, today }: { tickets: Ticket[]; today: string }) {
+  const nowKey = today.slice(0, 7);
+  const pipe = useMemo(() => stockByEventMonth(tickets, today), [tickets, today]);
   const data = pipe.upcoming;
   const plot = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -62,7 +83,7 @@ export default function StockChart({ tickets, nowKey }: { tickets: Ticket[]; now
   const cw = Math.max(1, W - PAD.left - PAD.right);
   const band = cw / Math.max(1, data.length);
   const barW = Math.max(4, Math.min(24, band - 8));
-  const max = Math.max(1, ...data.map((d) => d.cost));
+  const max = Math.max(1, ...data.map((d) => d.total));
   const T = ticks(0, max, 4);
   const hi = Math.max(max, T[T.length - 1]);
   const plotH = H - PAD.top - PAD.bottom;
@@ -77,8 +98,8 @@ export default function StockChart({ tickets, nowKey }: { tickets: Ticket[]; now
   // Exact figures, not "15.0k": these are the numbers you'd plan around.
   const labelled: number[] = [];
   data.map((_, i) => i)
-    .filter((i) => data[i].cost > 0)
-    .sort((a, b) => data[b].cost - data[a].cost)
+    .filter((i) => data[i].total > 0)
+    .sort((a, b) => data[b].total - data[a].total)
     .slice(0, 3)
     .forEach((i) => { if (labelled.every((j) => Math.abs(cx(i) - cx(j)) >= 50)) labelled.push(i); });
 
@@ -92,21 +113,25 @@ export default function StockChart({ tickets, nowKey }: { tickets: Ticket[]; now
       <figcaption className="cap-split">
         <div>
           <span className="chart-title">Money in tickets — when it comes back</span>
-          <span className="chart-sub">
-            unsold tickets at what you paid, in the month the event is played · all rows · EUR
+          <span className="chart-sub">in the event’s month, or now for early payouts · all rows · EUR</span>
+          {/* Two series, so a legend — and each entry says how it's valued. */}
+          <span className="chart-legend">
+            <span><i className="sw sw-due" />sold · payout due, at the sale price</span>
+            <span><i className="sw sw-unsold" />unsold · at what you paid</span>
           </span>
         </div>
         <div className="stock-total">
           <div className="chart-hero">{fmt(pipe.total)}<span className="kpi-unit">EUR</span></div>
-          <span className="chart-sub">in upcoming events</span>
+          <span className="chart-sub">coming back</span>
         </div>
       </figcaption>
 
       {hasPlot ? (
         <div className="stock-plot" ref={plot}>
           <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="chart-svg" role="img"
-               aria-label={"Money in unsold tickets by event month. " + data
-                 .filter((d) => d.cost > 0).map((d) => `${d.label}: ${fmt(d.cost)} EUR`).join(", ")}>
+               aria-label={"Money coming back by event month. " + data
+                 .filter((d) => d.total > 0)
+                 .map((d) => `${d.label}: ${fmt(d.due)} EUR sold, ${fmt(d.unsold)} EUR unsold`).join("; ")}>
             {T.map((v) => (
               <g key={v}>
                 {v > 0 && <line x1={PAD.left} x2={W - PAD.right} y1={y(v)} y2={y(v)} stroke={GRID} strokeWidth={1} />}
@@ -120,17 +145,29 @@ export default function StockChart({ tickets, nowKey }: { tickets: Ticket[]; now
             <line x1={PAD.left} x2={W - PAD.right} y1={base} y2={base} stroke={BASELINE} strokeWidth={1} />
 
             {data.map((d, i) => {
-              const h = base - y(d.cost);
-              const dim = hover !== null && hover !== i;
+              const x = cx(i) - barW / 2;
+              const dueTop = y(d.due);
+              const top = y(d.total);
+              const dim = hover !== null && hover !== i ? 0.4 : 1;
+              // The unsold part sits on the sold part with a 2px surface gap;
+              // whichever segment is on top carries the rounded end.
+              const unsoldBottom = d.due > 0 ? dueTop - GAP : base;
               return (
-                <path key={d.key} d={barPath(cx(i) - barW / 2, base - h, barW, h, true)} fill={STOCK}
-                      opacity={dim ? 0.4 : 1} style={{ transition: "opacity 120ms" }} />
+                <g key={d.key} opacity={dim} style={{ transition: "opacity 120ms" }}>
+                  {d.due > 0 && (
+                    <path d={d.unsold > 0 ? block(x, dueTop, barW, base - dueTop) : barPath(x, dueTop, barW, base - dueTop, true)}
+                          fill={DUE} />
+                  )}
+                  {d.unsold > 0 && unsoldBottom - top > 0 && (
+                    <path d={barPath(x, top, barW, unsoldBottom - top, true)} fill={UNSOLD} />
+                  )}
+                </g>
               );
             })}
 
             {labelled.map((i) => (
-              <text key={data[i].key} x={cx(i)} y={y(data[i].cost) - 7} textAnchor="middle"
-                    fill={INK} fontSize={11.5} fontWeight={600} className="tick">{fmt(data[i].cost)}</text>
+              <text key={data[i].key} x={cx(i)} y={y(data[i].total) - 7} textAnchor="middle"
+                    fill={INK} fontSize={11.5} fontWeight={600} className="tick">{fmt(data[i].total)}</text>
             ))}
 
             {data.map((d, i) =>
@@ -148,7 +185,7 @@ export default function StockChart({ tickets, nowKey }: { tickets: Ticket[]; now
             {data.map((d, i) => (
               <rect key={d.key} className="stock-hit" x={PAD.left + i * band} y={PAD.top - 6} width={band} height={plotH + 6}
                     fill="transparent" tabIndex={0} role="button"
-                    aria-label={`${d.label}: ${fmt(d.cost)} EUR in ${plural(d.batches, "batch", "batches")}`}
+                    aria-label={`${d.label}: ${fmt(d.total)} EUR coming back`}
                     aria-pressed={picked === d.key}
                     onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}
                     onFocus={() => setHover(i)} onBlur={() => setHover(null)}
@@ -160,42 +197,63 @@ export default function StockChart({ tickets, nowKey }: { tickets: Ticket[]; now
           {tip && (
             <div className="stock-tip" style={{ left: tipLeft, top: 0 }} aria-hidden>
               <div className="stock-tip-title">{tip.label}{tip.key === nowKey ? " · this month" : ""}</div>
-              {tip.cost > 0 ? (
+              {tip.total > 0 ? (
                 <>
-                  <div className="stock-tip-big">{fmt(tip.cost)} EUR</div>
-                  <div>{plural(tip.tickets, "ticket")} in {plural(tip.batches, "batch", "batches")}</div>
+                  <div className="stock-tip-big">{fmt(tip.total)} EUR</div>
+                  {tip.due > 0 && (
+                    <div className="stock-tip-row"><span><i className="sw sw-due" />sold · payout due</span><span>{fmt(tip.due)}</span></div>
+                  )}
+                  {tip.unsold > 0 && (
+                    <div className="stock-tip-row">
+                      <span><i className="sw sw-unsold" />unsold{tip.tickets > 0 ? ` · ${plural(tip.tickets, "ticket")}` : ""}</span>
+                      <span>{fmt(tip.unsold)}</span>
+                    </div>
+                  )}
                   <div className="stock-tip-rows">
-                    {tip.rows.slice(0, 3).map((t) => (
-                      <div className="stock-tip-row" key={t.id}>
-                        <span>{t.event_name}</span>
-                        <span>{fmt(unsoldCost(t))}</span>
+                    {tip.rows.slice(0, 3).map((r) => (
+                      <div className="stock-tip-row" key={r.t.id}>
+                        <span>{r.t.event_name}</span>
+                        <span>{fmt(r.unsold + r.due)}</span>
                       </div>
                     ))}
                     {tip.rows.length > 3 && <div>+{tip.rows.length - 3} more · click to list</div>}
                   </div>
                 </>
               ) : (
-                <div>nothing unsold for this month</div>
+                <div>nothing coming back this month</div>
               )}
             </div>
           )}
         </div>
       ) : (
-        <div className="chart-empty">Nothing unsold for upcoming events.</div>
+        <div className="chart-empty">Nothing coming back from upcoming events.</div>
       )}
 
       {pick && (
         <div className="stock-detail">
           <div className="detail-head">
-            <span>{pick.label} — {fmt(pick.cost)} EUR in {plural(pick.tickets, "ticket")}</span>
+            <span>{pick.label} — {fmt(pick.total)} EUR coming back</span>
             <button className="stock-close" onClick={() => setPicked(null)} aria-label="Close the list">×</button>
           </div>
-          {pick.rows.map((t) => (
-            <div className="detail-line" key={t.id}>
-              <span className="detail-when nums">{(t.event_date ?? "").slice(0, 10)}</span>
-              <span className="detail-what">{t.event_name}</span>
-              <span className="detail-qty nums">{left(t)} left</span>
-              <span className="nums">{fmt(unsoldCost(t))}</span>
+          <div className="detail-line detail-cols" aria-hidden>
+            <span className="detail-when" />
+            <span className="detail-what" />
+            <span className="detail-qty" />
+            <span className="nums"><i className="sw sw-due" />due</span>
+            <span className="nums"><i className="sw sw-unsold" />unsold</span>
+          </div>
+          {pick.rows.map((r) => (
+            <div className="detail-line" key={r.t.id}>
+              <span className="detail-when nums">{(r.t.event_date ?? "").slice(0, 10)}</span>
+              <span className="detail-what">
+                {r.early && (
+                  <span className="early-tag" title="Paid once the tickets are transferred, not after the event">early payout</span>
+                )}
+                {r.t.event_name}
+              </span>
+              <span className="detail-qty nums">{state(r)}</span>
+              <span className="nums">{r.due > 0 ? fmt(r.due) : "—"}</span>
+              <span className="nums">{r.unsold > 0 ? fmt(r.unsold) : "—"}</span>
             </div>
           ))}
         </div>
@@ -212,7 +270,7 @@ export default function StockChart({ tickets, nowKey }: { tickets: Ticket[]; now
               no event date ({names(pipe.undated.rows)}).</>
           )}
         </span>
-        {hasPlot && <span className="stock-hint">click a month to list its batches</span>}
+        {hasPlot && <span className="stock-hint">click a month to list what’s in it</span>}
       </div>
     </figure>
   );

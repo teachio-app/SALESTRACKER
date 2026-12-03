@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { TICKET_TYPES, CURRENCIES, saleTotals, type Ticket, type SaleFill } from "@/lib/supabase";
+import {
+  TICKET_TYPES, CURRENCIES, saleTotals, isBulk, withEarly, type Ticket, type SaleFill,
+} from "@/lib/supabase";
 
 // ─────────────────────────────────────────────────────────────
 // Add / edit a purchase, including its individual sales. A batch can sell in
@@ -52,14 +54,23 @@ export default function PurchaseModal({
   ticket,
   onSave,
   onClose,
+  eventEarly = false,
+  othersSold = 0,
 }: {
   ticket: Partial<Ticket>;
-  onSave: (t: Partial<Ticket>) => void;
+  /** `early`: the event's early-payout choice, only when it was changed here. */
+  onSave: (t: Partial<Ticket>, early?: boolean) => void;
   onClose: () => void;
+  /** This row's event is paid on transfer (any of its rows carries the mark). */
+  eventEarly?: boolean;
+  /** Other rows of the event with a sale, which can carry the mark. */
+  othersSold?: number;
 }) {
   const [form, setForm] = useState<Partial<Ticket>>(ticket);
   const set = <K extends keyof Ticket>(k: K, v: Ticket[K]) => setForm((f) => ({ ...f, [k]: v }));
 
+  // A bulk buy is stored as qty_total = 0: no count, and no limit on its sales.
+  const bulk = isBulk({ qty_total: form.qty_total ?? 1 });
   const count = form.qty_total ?? 1;
   const total = form.buy_price ?? 0;
   // Local text state so a half-typed "18" doesn't get reformatted to "18.00".
@@ -74,6 +85,11 @@ export default function PurchaseModal({
   const addFill = () =>
     setFills([...fills, { qty: 1, amount: 0, at: new Date().toISOString().slice(0, 10) }]);
   const removeFill = (i: number) => setFills(fills.filter((_, j) => j !== i));
+
+  // Early payout is the event's, and is kept on sales: with no sale on this
+  // row or on another of the event's rows there's nothing to put it on yet.
+  const [early, setEarly] = useState(eventEarly);
+  const canMarkEarly = fills.length > 0 || othersSold > 0;
 
   function editPer(text: string) {
     setPerText(text);
@@ -94,6 +110,17 @@ export default function PurchaseModal({
     // per-ticket instead would silently rewrite what was actually paid.
     setPerText(money(toNum(totalText) / c));
   }
+  function setBulk(on: boolean) {
+    if (on) {
+      set("qty_total", 0);
+      setPerText("");
+    } else {
+      // Back to a counted batch: start from what has sold, never below 1.
+      const c = Math.max(1, soldTotals.qty);
+      set("qty_total", c);
+      setPerText(money(toNum(totalText) / c));
+    }
+  }
 
   const invalid = !form.event_name?.trim() || !form.location?.trim();
 
@@ -102,11 +129,11 @@ export default function PurchaseModal({
     const t = saleTotals(fills);
     onSave({
       ...form,
-      sales: fills,
+      sales: withEarly(fills, early),
       sell_price: t.amount,
-      qty_sold: Math.min(count, t.qty),
+      qty_sold: bulk ? t.qty : Math.min(count, t.qty),
       status: t.qty > 0 ? "sold" : form.status ?? "not_listed",
-    });
+    }, early !== eventEarly ? early : undefined);
   }
 
   return (
@@ -167,14 +194,18 @@ export default function PurchaseModal({
                 {TICKET_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
             </Field>
-            <Field label="Tickets count" required>
-              <input type="number" min={1} value={count} onChange={(e) => editCount(e.target.value)} />
+            <Field label="Tickets count" required={!bulk} hint={bulk ? "bulk, not counted" : undefined}>
+              {bulk
+                ? <input value="" placeholder="many" disabled />
+                : <input type="number" min={1} value={count} onChange={(e) => editCount(e.target.value)} />}
             </Field>
 
-            <Field label="Price per ticket" hint="or fill the total →">
-              <input inputMode="decimal" value={perText} onChange={(e) => editPer(e.target.value)} placeholder="187.80" />
+            <Field label="Price per ticket" hint={bulk ? undefined : "or fill the total →"}>
+              {bulk
+                ? <input value="" placeholder="—" disabled />
+                : <input inputMode="decimal" value={perText} onChange={(e) => editPer(e.target.value)} placeholder="187.80" />}
             </Field>
-            <Field label="Total price" hint={count > 1 ? `${count} × per-ticket` : undefined}>
+            <Field label="Total price" hint={!bulk && count > 1 ? `${count} × per-ticket` : undefined}>
               <input inputMode="decimal" value={totalText} onChange={(e) => editTotal(e.target.value)} placeholder="375.60" />
             </Field>
             <Field label="Currency">
@@ -201,12 +232,27 @@ export default function PurchaseModal({
             </Field>
           </div>
 
+          {/* A pile of tickets on one price, where counting them isn't worth the
+              typing: no count, so sales keep coming without the row filling up,
+              and the cost is paid back first (see the bulk notes in supabase.ts). */}
+          <label className={"bulk-box" + (bulk ? " is-on" : "")}>
+            <input type="checkbox" checked={bulk} onChange={(e) => setBulk(e.target.checked)} />
+            <span>
+              <strong>Bulk buy — don't count the tickets</strong>
+              <span className="bulk-sub">
+                Put in the total price, then add sales as they come — as many as you like. Profit shows once the
+                sales have paid back what you paid; after the event it's sales minus cost.
+              </span>
+            </span>
+          </label>
+
           {/* Sales — one row per partial sale, so a batch can sell in pieces at
               different prices. sell_price / qty sold are the sums, on save. */}
           <div className="modal-section">
             Sales
             <span className="section-sum">
-              {soldTotals.qty}/{count} sold · {soldTotals.amount.toFixed(2)} {form.currency ?? "EUR"}
+              {bulk ? `${soldTotals.qty} sold` : `${soldTotals.qty}/${count} sold`} · {soldTotals.amount.toFixed(2)} {form.currency ?? "EUR"}
+              {bulk && total > 0 && ` · ${Math.min(100, Math.round((soldTotals.amount / total) * 100))}% of the cost back`}
             </span>
           </div>
           <div className="fills">
@@ -232,6 +278,23 @@ export default function PurchaseModal({
             ))}
             <button className="btn btn-ghost btn-sm fill-add" type="button" onClick={addFill}>+ Add sale</button>
           </div>
+
+          {/* When the money for these sales lands. Most platforms pay after the
+              event; some pay once the tickets are transferred, months sooner
+              when the transfer is already open. Ticked, the unpaid sales count
+              as coming back now in the Overview's Money-in-tickets chart. */}
+          <label className={"bulk-box payout-box" + (early ? " is-on" : "") + (canMarkEarly ? "" : " is-disabled")}>
+            <input type="checkbox" checked={early} disabled={!canMarkEarly}
+                   onChange={(e) => setEarly(e.target.checked)} />
+            <span>
+              <strong>Early payout — the transfer is open</strong>
+              <span className="bulk-sub">
+                {canMarkEarly
+                  ? "For the whole event: the platform pays once you transfer the tickets, not after the event. Sales not paid out yet count as money coming back now, not in the event's month."
+                  : "For events that pay once you transfer the tickets, not after the event. It can be ticked once the event has a sale."}
+              </span>
+            </span>
+          </label>
 
           <Field label="Comment" full>
             <textarea rows={3} value={form.comment ?? ""} onChange={(e) => set("comment", e.target.value)}

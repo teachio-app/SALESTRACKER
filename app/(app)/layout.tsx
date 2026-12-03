@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { saleTotals, type CashEntry, type Ticket, type Todo } from "@/lib/supabase";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  saleTotals, isBulk, earlyEvents, eventKey, withEarly, type CashEntry, type Ticket, type Todo,
+} from "@/lib/supabase";
 import PurchaseModal, { EMPTY_PURCHASE } from "@/app/PurchaseModal";
 import SellModal from "@/app/SellModal";
 import EntryModal, { emptyEntry } from "@/app/EntryModal";
@@ -239,6 +241,50 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     load(true);
   }
 
+  // Events paid on transfer. Read from all rows, never a filtered view: the
+  // row carrying an event's mark may not be the one on screen.
+  const early = useMemo(() => earlyEvents(tickets), [tickets]);
+
+  // Early payout is per event and lives on each sale, so it goes to every row
+  // of the chosen events that has a sale. The server puts the mark on the
+  // sales it holds (see the route), so a sale the poller just added stays.
+  async function setPayoutEarly(keys: string[], on: boolean, exceptId?: string) {
+    const want = new Set(keys);
+    const ids = tickets
+      .filter((t) => t.id !== exceptId && want.has(eventKey(t)) && (t.sales ?? []).length > 0)
+      .map((t) => t.id);
+    if (!ids.length) return;
+    const hit = new Set(ids);
+    setTickets((prev) => prev.map((x) => (hit.has(x.id) ? { ...x, sales: withEarly(x.sales, on) } : x)));
+    const res = await fetch("/api/tickets", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, early: on }),
+    });
+    if (!res.ok) {
+      const b = await res.json().catch(() => ({}));
+      setError("Update failed: " + (b.error ?? res.status));
+      resync();
+    }
+    load(true);
+  }
+
+  // After a failed write the optimistic change must go, but the refetch only
+  // re-renders when the data's signature moved, and a write that never landed
+  // didn't move it. Forgetting the signature makes the next load apply.
+  function resync() {
+    sigRef.current.tickets = "";
+  }
+
+  // The edited row's event: is it paid on transfer, and does another of its
+  // rows have a sale that can carry the mark if this one has none.
+  const editKey = editing?.event_name
+    ? eventKey({ event_name: editing.event_name, event_date: editing.event_date ?? null })
+    : null;
+  const editOthersSold = editKey
+    ? tickets.filter((t) => t.id !== editing?.id && eventKey(t) === editKey && (t.sales ?? []).length > 0).length
+    : 0;
+
   const ctx: DashCtx = {
     tickets,
     loading,
@@ -276,6 +322,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     openLink: (t) => setLinking(t),
     removeMany,
     patchMany,
+    earlyEvents: early,
+    setPayoutEarly,
     // Move the review row's sell side onto the chosen purchase, then delete the
     // review row. Optimistic drop of the review row keeps the list steady.
     linkSale: async (reviewRow, purchase) => {
@@ -284,25 +332,45 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       // Move the review row's sales onto the purchase and re-sum the aggregates.
       const fills = [...(purchase.sales ?? []), ...(reviewRow.sales ?? [])];
       const t = saleTotals(fills);
-      await fetch("/api/tickets", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: purchase.id,
-          sales: fills,
-          qty_sold: Math.min(purchase.qty_total, t.qty),
-          status: "sold",
-          sell_price: t.amount,
-          sold_at: reviewRow.sold_at,
-          order_ref: reviewRow.order_ref ?? purchase.order_ref,
-        }),
-      });
-      await fetch("/api/tickets", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: reviewRow.id }),
-      });
-      load(true);
+      // The REVIEW row is deleted only once its sale is safely on the
+      // purchase. It used to be deleted regardless, so a failed merge lost
+      // the sale altogether. An alert, not the error banner: the reload below
+      // clears that before anyone reads it.
+      const failed = (why: string) => {
+        resync(); // bring the hidden REVIEW row back
+        window.alert("Couldn't link the sale. The REVIEW row was kept.\n\n" + why);
+      };
+      try {
+        const res = await fetch("/api/tickets", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: purchase.id,
+            sales: fills,
+            // A bulk buy has no count to cap it: every linked ticket counts.
+            qty_sold: isBulk(purchase) ? t.qty : Math.min(purchase.qty_total, t.qty),
+            status: "sold",
+            sell_price: t.amount,
+            sold_at: reviewRow.sold_at,
+            order_ref: reviewRow.order_ref ?? purchase.order_ref,
+          }),
+        });
+        if (!res.ok) {
+          const b = await res.json().catch(() => ({}));
+          failed(b.error ?? "HTTP " + res.status);
+          return;
+        }
+        const del = await fetch("/api/tickets", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: reviewRow.id }),
+        });
+        if (!del.ok) window.alert("The sale is linked, but its REVIEW row couldn't be removed. Delete that row by hand.");
+      } catch (e) {
+        failed(message(e));
+      } finally {
+        load(true);
+      }
     },
 
     entries,
@@ -324,7 +392,16 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         <Sidebar />
         <main className="main">{children}</main>
       </div>
-      {editing && <PurchaseModal ticket={editing} onSave={save} onClose={() => setEditing(null)} />}
+      {editing && (
+        <PurchaseModal ticket={editing} onClose={() => setEditing(null)}
+                       eventEarly={!!editKey && early.has(editKey)} othersSold={editOthersSold}
+                       onSave={async (t, choice) => {
+                         // The row first (its own sales carry the mark in the
+                         // form), then the event's other rows if it changed.
+                         await save(t);
+                         if (editKey && choice !== undefined) await setPayoutEarly([editKey], choice, t.id);
+                       }} />
+      )}
       {selling && <SellModal ticket={selling} onSave={save} onClose={() => setSelling(null)} />}
       {linking && <LinkModal reviewRow={linking} onClose={() => setLinking(null)} />}
       {entryDraft && (

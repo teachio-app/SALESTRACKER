@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   filterByPeriod, filterEntriesByPeriod, openInvestment, awaitingPayout,
-  realizedProfit, todoCounts, todayISO, signedAmount,
+  realizedProfit, todoCounts, todayISO, signedAmount, isBulk,
   type Ticket,
 } from "@/lib/supabase";
 import { buildMonths, monthTotals, undatedInvestment, unsoldCost, type MonthBucket } from "@/lib/monthly";
@@ -34,6 +34,9 @@ const signed = (n: number) => (n === 0 ? "—" : `${n > 0 ? "+" : "−"}${Math.a
 const tone = (n: number) => (n > 0 ? "profit-pos" : n < 0 ? "profit-neg" : "");
 // The currency rides small and grey after a figure, so the digits carry the tile.
 const eur = (s: string) => (s === "—" ? s : <>{s}<span className="kpi-unit">EUR</span></>);
+// A bulk buy has no count: say how many sold rather than "6/0".
+const qtyLabel = (t: Ticket) =>
+  isBulk(t) ? (t.qty_sold > 0 ? `${t.qty_sold} sold` : "bulk buy") : `${t.qty_sold}/${t.qty_total}`;
 
 export default function OverviewPage() {
   const { tickets, entries, todos, loading, error, period } = useDash();
@@ -111,7 +114,11 @@ export default function OverviewPage() {
             <div className="kpi">
               <div className="kpi-label">Awaiting payout</div>
               <div className="kpi-value">{eur(money(awaiting.total))}</div>
-              <div className="kpi-sub">{awaiting.count} row{awaiting.count === 1 ? "" : "s"} unpaid</div>
+              <div className="kpi-sub">
+                {awaiting.now > 0
+                  ? <>{money(awaiting.now)} due now · {awaiting.count} row{awaiting.count === 1 ? "" : "s"}</>
+                  : <>{awaiting.count} row{awaiting.count === 1 ? "" : "s"} unpaid</>}
+              </div>
             </div>
             <div className="kpi">
               <div className="kpi-label">Sold this period</div>
@@ -147,12 +154,13 @@ export default function OverviewPage() {
             </div>
           )}
 
-          <ProfitChart tickets={inPeriod} entries={cash} includeCash kpis={false} />
+          {/* First, because it answers what a month of heavy buying makes you
+              ask: where is that money, and when does it come back. A balance,
+              like Invested now — every row, not the period: stock bought in
+              August for a show next May is there whatever window is chosen. */}
+          <StockChart tickets={tickets} today={todayISO()} />
 
-          {/* A balance, like Invested now: every row, not the period — stock
-              bought in August for a show next May is still there whatever
-              window is selected. */}
-          <StockChart tickets={tickets} nowKey={nowKey} />
+          <ProfitChart tickets={inPeriod} entries={cash} includeCash kpis={false} />
 
           {/* ── Month by month, click to open ── */}
           <div className="section-head">
@@ -257,7 +265,7 @@ function MonthRows({
                     <div className="detail-line" key={t.id}>
                       <span className="detail-when nums">{(t.purchase_date ?? t.created_at ?? "").slice(0, 10)}</span>
                       <span className="detail-what">{t.event_name}</span>
-                      <span className="detail-qty nums">{t.qty_sold}/{t.qty_total}</span>
+                      <span className="detail-qty nums">{qtyLabel(t)}</span>
                       <span className="nums">{money(t.buy_price)}</span>
                       {/* Says whether that money has come back yet. */}
                       <StockState t={t} />
@@ -275,7 +283,7 @@ function MonthRows({
                     <div className="detail-line" key={t.id}>
                       <span className="detail-when nums">{(t.event_date ?? "").slice(0, 10)}</span>
                       <span className="detail-what">{t.event_name}</span>
-                      <span className="detail-qty nums">{t.qty_sold}/{t.qty_total}</span>
+                      <span className="detail-qty nums">{qtyLabel(t)}</span>
                       <span className="nums">{money(t.sell_price)}</span>
                       <span className="nums unknown">−{money(t.buy_price)}</span>
                       <span className={"nums " + tone(realizedProfit(t))}>{signed(realizedProfit(t))}</span>
