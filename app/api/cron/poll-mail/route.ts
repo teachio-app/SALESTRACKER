@@ -7,6 +7,7 @@ import { supabaseAdmin, saleTotals, type SaleFill, type Ticket } from "@/lib/sup
 import { notifyDiscord, notifyPayment, notifySeatiksPayout, notifyUnparsedSale } from "@/lib/discord";
 import { isSeatiksPayout, parseSeatiksPayout } from "@/lib/parsers/seatiksPayout";
 import { planSeatiksPayout, type PayoutRow } from "@/lib/payouts";
+import { claimAlert } from "@/lib/alertLog";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -58,6 +59,28 @@ function fillFrom(sale: ParsedSale, at: string): SaleFill {
   };
 }
 
+/**
+ * Ping the SALE channel — at most once per order, ever.
+ *
+ * The row in `tickets` used to be the only memory of "already announced", and
+ * the owner deletes auto-created rows once a sale is handled. After that, any
+ * later mail that carries the same sale block — viagogo's "Deliver the tickets
+ * to your sale" reminder did exactly this on 3 Dec 2026 — found no row, was
+ * inserted again and pinged again. alert_log is the poller's own memory, the
+ * same one the Seatix and sneaker alerters use.
+ *
+ * Only the PING is gated, never the row: claiming before the insert would let a
+ * run that dies in between lose the sale for good. Worst case now is a row the
+ * owner deletes again — never a missing one.
+ */
+async function announceSale(sale: ParsedSale): Promise<boolean> {
+  const claim = await claimAlert("sale", sale.externalId);
+  if (!claim.ok && claim.reason === "duplicate") return false;
+  // Table missing / DB hiccup: ping anyway — a repeat beats a silent sale.
+  await notifyDiscord(sale);
+  return true;
+}
+
 export async function GET(req: Request) {
   const auth = req.headers.get("authorization");
   if (auth !== `Bearer ${process.env.CRON_SECRET}`) {
@@ -90,7 +113,8 @@ export async function GET(req: Request) {
   const { emails, commit, info } = fetched;
   const db = supabaseAdmin();
   const stats = {
-    mailbox: sales.account.user, processed: emails.length, matched: 0, review: 0, duplicate: 0, paid: 0, skipped: 0, info,
+    mailbox: sales.account.user, processed: emails.length, matched: 0, review: 0, duplicate: 0, paid: 0, skipped: 0,
+    alreadyAnnounced: 0, info,
   };
   let failed = false;
 
@@ -182,7 +206,7 @@ export async function GET(req: Request) {
       }).eq("id", m.row.id);
       if (error) { console.error("Match update failed:", error); failed = true; continue; }
       stats.matched++;
-      await notifyDiscord(sale);
+      if (!(await announceSale(sale))) stats.alreadyAnnounced++;
       continue;
     }
 
@@ -210,7 +234,7 @@ export async function GET(req: Request) {
     if (error && error.code === "23505") { stats.duplicate++; continue; }
     if (error) { console.error("Insert failed:", error); failed = true; continue; }
     stats.review++;
-    await notifyDiscord(sale);
+    if (!(await announceSale(sale))) stats.alreadyAnnounced++;
   }
 
   // Advance the watermark only on a clean run; otherwise re-read next time and
