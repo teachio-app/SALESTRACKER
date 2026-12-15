@@ -21,7 +21,8 @@ import { useEurRate, FxNote } from "./useEurRate";
 // owner's half, and so is every sale (see shareOf() in lib/supabase.ts). A sale's
 // box takes the WHOLE amount the platform paid; the half that counts is shown
 // beside it. A price paid in another currency is converted to EUR on save, at
-// the ECB rate of the purchase date — every total adds EUR to EUR.
+// the ECB rate of the purchase date — every total adds EUR to EUR — and the
+// original is kept (buy_orig) so the table shows both.
 // ─────────────────────────────────────────────────────────────
 
 export const EMPTY_PURCHASE: Partial<Ticket> = {
@@ -75,7 +76,11 @@ export default function PurchaseModal({
   /** Other rows of the event with a sale, which can carry the mark. */
   othersSold?: number;
 }) {
-  const [form, setForm] = useState<Partial<Ticket>>(ticket);
+  // A purchase paid in another currency reopens in it: the boxes hold what was
+  // paid (300.00 GBP), not the euros it was converted to.
+  const [form, setForm] = useState<Partial<Ticket>>(() =>
+    ticket.buy_orig ? { ...ticket, currency: ticket.buy_orig.currency, buy_price: ticket.buy_orig.amount } : ticket
+  );
   const set = <K extends keyof Ticket>(k: K, v: Ticket[K]) => setForm((f) => ({ ...f, [k]: v }));
 
   // A bulk buy is stored as qty_total = 0: no count, and no limit on its sales.
@@ -112,7 +117,15 @@ export default function PurchaseModal({
   // total is converted on save at the rate of the day it was bought.
   const payCurrency = form.currency ?? BASE_CURRENCY;
   const foreign = payCurrency !== BASE_CURRENCY;
-  const buyFx = useEurRate(payCurrency, form.purchase_date);
+  const fetched = useEurRate(payCurrency, form.purchase_date);
+  // Reopened in its own currency on the same purchase date: keep the rate it
+  // was saved at. Fetching again would move the euros on every save — a
+  // purchase with no date would be re-priced at each day's rate.
+  const kept = ticket.buy_orig && ticket.buy_orig.currency === payCurrency
+    && (form.purchase_date ?? "") === (ticket.purchase_date ?? "") ? ticket.buy_orig : null;
+  const buyFx = kept
+    ? { rate: { from: kept.currency, rate: kept.rate, date: kept.date || form.purchase_date || new Date().toISOString().slice(0, 10), source: "same" as const }, loading: false, error: null }
+    : fetched;
   const removeFill = (i: number) => setFills(fills.filter((_, j) => j !== i));
 
   // Early payout is the event's, and is kept on sales: with no sale on this
@@ -162,6 +175,10 @@ export default function PurchaseModal({
       ...form,
       buy_price: foreign ? toBase(form.buy_price ?? 0, buyFx.rate!.rate) : form.buy_price ?? 0,
       currency: BASE_CURRENCY,
+      // What it cost in the currency it was paid in, shown beside the euros.
+      buy_orig: foreign
+        ? { amount: round2(form.buy_price ?? 0), currency: payCurrency, rate: buyFx.rate!.rate, date: buyFx.rate!.date }
+        : null,
       solo: !!form.solo,
       sales: withEarly(fills, early),
       sell_price: t.amount,

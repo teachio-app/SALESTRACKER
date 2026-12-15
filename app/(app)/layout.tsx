@@ -492,10 +492,11 @@ async function fetchList<T>(url: string): Promise<T[]> {
 
 /** Row count + newest updated_at: changes only when the data actually did, so an
  *  idle tab's 15s poll doesn't re-render the table every time. */
-function signature(rows: { updated_at: string; solo?: boolean }[]): string {
-  // Solo lives outside the row (lib/solo.ts), so marking one doesn't move updated_at.
+function signature(rows: { updated_at: string; solo?: boolean; buy_orig?: unknown }[]): string {
+  // Solo and a purchase's currency live outside the row (lib/solo.ts,
+  // lib/buyOrigin.ts), so changing one doesn't move updated_at.
   return rows.length + "|" + rows.reduce((m, r) => (r.updated_at > m ? r.updated_at : m), "")
-    + "|" + rows.filter((r) => r.solo).length;
+    + "|" + rows.filter((r) => r.solo).length + "|" + rows.filter((r) => r.buy_orig).length;
 }
 
 function message(e: unknown): string {

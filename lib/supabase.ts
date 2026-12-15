@@ -64,6 +64,8 @@ export type Ticket = {
   sales: SaleFill[];         // itemised sales; sell_price/qty_sold are their sums
   solo?: boolean;            // ours alone, not split with the partner. Not a column: kept in
                              // alert_log (channel "solo") — see app/api/tickets/route.ts
+  buy_orig?: FillOrigin | null; // paid in another currency: what it cost in that currency.
+                             // buy_price is the EUR. Also in alert_log — see lib/buyOrigin.ts
   profit: number;
   sold_at: string | null;
   created_at: string;

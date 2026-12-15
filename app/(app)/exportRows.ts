@@ -52,6 +52,7 @@ const CSV_COLUMNS: Col[] = [
   { header: "Status", value: (t) => STATUS[t.status] },
   { header: "Buy total", value: (t) => money(t.buy_price), num: true },
   { header: "Buy per ticket", value: (t) => (isBulk(t) ? "" : money(pricePerTicket(t))), num: true },
+  { header: "Buy paid in", value: (t) => (t.buy_orig ? `${money(t.buy_orig.amount)} ${t.buy_orig.currency} @ ${t.buy_orig.rate}` : "") },
   { header: "Sell total", value: (t) => money(t.sell_price), num: true },
   { header: "Profit", value: profitStr, num: true },
   { header: "ROI", value: roiStr, num: true },

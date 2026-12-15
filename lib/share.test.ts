@@ -4,6 +4,7 @@
 import { shareOf, splitFill, reshare, saleFill, platformAmount, saleTotals, SHARED, type SaleFill } from "./supabase";
 import { parseFrankfurter, parseEcbXml, rateDay, toBase } from "./fx";
 import { planSeatiksPayout, type PayoutRow } from "./payouts";
+import { buyOriginKey, parseBuyOriginKey } from "./buyOrigin";
 
 let failed = 0;
 function check(label: string, actual: unknown, expected: unknown) {
@@ -80,6 +81,16 @@ check("a future date asks for today", rateDay("2027-05-01", "2026-12-15"), "2026
 check("a past date is kept", rateDay("2026-12-01T10:00:00Z", "2026-12-15"), "2026-12-01");
 check("no date is today", rateDay(null, "2026-12-15"), "2026-12-15");
 check("toBase rounds to the cent", toBase(400, 1.19706), 478.82);
+
+console.log("\na purchase's currency, kept beside the row");
+{
+  const id = "09b6cd8f-1412-4c6b-9087-55c42e364a67";
+  const o = { amount: 300, currency: "GBP", rate: 1.1971, date: "2026-12-14" };
+  check("key", buyOriginKey(id, o), id + "|GBP|300|1.1971|2026-12-14");
+  check("read back", parseBuyOriginKey(buyOriginKey(id, o)), { id, origin: o });
+  check("no date is fine", parseBuyOriginKey(id + "|USD|99.5|0.92989|"), { id, origin: { amount: 99.5, currency: "USD", rate: 0.92989 } });
+  check("malformed is ignored", [parseBuyOriginKey("junk"), parseBuyOriginKey(id + "|gbp|1|1|"), parseBuyOriginKey(id + "|GBP|1|0|")], [null, null, null]);
+}
 
 console.log(failed === 0 ? "\nAll checks passed.\n" : `\n${failed} check(s) FAILED.\n`);
 process.exit(failed === 0 ? 0 : 1);

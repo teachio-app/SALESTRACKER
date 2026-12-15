@@ -1692,3 +1692,9 @@ td.empty, .link-list .empty { border: 0; background: none; border-radius: 0; }
 .payout-paid.is-marked { color: var(--good-text); }
 .payout-paid.is-already { color: var(--text-3); }
 .payout-paid.is-none { color: var(--warn-text); }
+
+/* Buy column, a purchase paid in another currency: what was paid, then the
+   euros every total adds up. */
+.buy-fx { display: inline-flex; flex-direction: column; align-items: flex-end; line-height: 1.25; }
+.buy-orig { color: var(--text); }
+.buy-eur { color: var(--text-3); font-size: 11px; }

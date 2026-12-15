@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { supabaseAdmin, withEarly, reshare, saleTotals, shareOf, type SaleFill } from "@/lib/supabase";
+import { supabaseAdmin, withEarly, reshare, saleTotals, shareOf, type SaleFill, type FillOrigin } from "@/lib/supabase";
 import { soloIds, setSolo } from "@/lib/solo";
+import { buyOrigins, setBuyOrigin } from "@/lib/buyOrigin";
 
 export const dynamic = "force-dynamic";
 
@@ -9,9 +10,19 @@ export const dynamic = "force-dynamic";
 // key are managed by the DB. The Edit modal sends the whole row back, so strip
 // these before insert/update or every edit silently fails and reverts.
 //
-// `solo` isn't a column at all — it lives in alert_log (lib/solo.ts) — so it is
-// stripped too and written separately.
-const READONLY = ["profit", "id", "created_at", "updated_at", "solo"];
+// `solo` and `buy_orig` aren't columns at all — they live in alert_log
+// (lib/solo.ts, lib/buyOrigin.ts) — so they are stripped too and written
+// separately.
+const READONLY = ["profit", "id", "created_at", "updated_at", "solo", "buy_orig"];
+
+/** A purchase's currency, as sent: an origin to keep, null to clear, undefined to leave alone. */
+function origin(v: unknown): FillOrigin | null | undefined {
+  if (v === null) return null;
+  const o = v as FillOrigin | undefined;
+  if (!o || typeof o !== "object") return undefined;
+  if (typeof o.amount !== "number" || typeof o.rate !== "number" || !/^[A-Z]{3}$/.test(o.currency ?? "")) return undefined;
+  return { amount: o.amount, currency: o.currency, rate: o.rate, ...(o.date ? { date: String(o.date).slice(0, 10) } : {}) };
+}
 function clean<T extends Record<string, unknown>>(body: T): Partial<T> {
   const out = { ...body };
   for (const k of READONLY) delete out[k];
@@ -29,8 +40,8 @@ export async function GET() {
   // A failed read of the solo marks fails the whole load. Showing every
   // purchase as shared instead would split the next sale linked to a solo one.
   try {
-    const solo = await soloIds();
-    return NextResponse.json((data ?? []).map((t) => ({ ...t, solo: solo.has(t.id) })));
+    const [solo, orig] = await Promise.all([soloIds(), buyOrigins()]);
+    return NextResponse.json((data ?? []).map((t) => ({ ...t, solo: solo.has(t.id), buy_orig: orig.get(t.id) ?? null })));
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 });
   }
@@ -41,16 +52,19 @@ export async function POST(req: Request) {
   const body = await req.json();
   const { data, error } = await db.from("tickets").insert(clean(body)).select().single();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  if (body.solo === true) {
-    try { await setSolo([data.id], true); }
-    catch (e) { return NextResponse.json({ error: "Saved, but not as solo: " + (e instanceof Error ? e.message : String(e)) }, { status: 500 }); }
+  const o = origin(body.buy_orig);
+  try {
+    if (body.solo === true) await setSolo([data.id], true);
+    if (o) await setBuyOrigin([data.id], o);
+  } catch (e) {
+    return NextResponse.json({ error: "Saved, but not all of it: " + (e instanceof Error ? e.message : String(e)) }, { status: 500 });
   }
-  return NextResponse.json({ ...data, solo: body.solo === true });
+  return NextResponse.json({ ...data, solo: body.solo === true, buy_orig: o ?? null });
 }
 
 export async function PATCH(req: Request) {
   const db = supabaseAdmin();
-  const { id, ids, early, solo, ...patch } = await req.json();
+  const { id, ids, early, solo, buy_orig, ...patch } = await req.json();
 
   // Early payout: a mark on each sale of the given rows (SaleFill.early). Every
   // row has its own sales list, so it's one write per row, made from the list
@@ -101,10 +115,14 @@ export async function PATCH(req: Request) {
 
   const { data, error } = await db.from("tickets").update(clean(patch)).eq("id", id).select().single();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  // The Edit modal has already re-split the sales it sends; this is the mark.
-  if (typeof solo === "boolean") {
-    try { await setSolo([id], solo); }
-    catch (e) { return NextResponse.json({ error: "Saved, but the solo mark wasn't: " + (e instanceof Error ? e.message : String(e)) }, { status: 500 }); }
+  // The Edit modal has already re-split the sales and converted the price it
+  // sends; these are the marks beside the row.
+  const o = origin(buy_orig);
+  try {
+    if (typeof solo === "boolean") await setSolo([id], solo);
+    if (o !== undefined) await setBuyOrigin([id], o);
+  } catch (e) {
+    return NextResponse.json({ error: "Saved, but not all of it: " + (e instanceof Error ? e.message : String(e)) }, { status: 500 });
   }
   return NextResponse.json(data);
 }
@@ -118,11 +136,13 @@ export async function DELETE(req: Request) {
     const { data, error } = await db.from("tickets").delete().in("id", ids).select("id");
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     await setSolo(ids, false).catch(() => {}); // a leftover mark names no row and does nothing
+    await setBuyOrigin(ids, null).catch(() => {});
     return NextResponse.json({ ok: true, deleted: data?.length ?? 0 });
   }
 
   const { error } = await db.from("tickets").delete().eq("id", id);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   await setSolo([id], false).catch(() => {});
+  await setBuyOrigin([id], null).catch(() => {});
   return NextResponse.json({ ok: true });
 }

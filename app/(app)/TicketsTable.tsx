@@ -346,6 +346,13 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
                   {noCost ? (
                     <button className="cost-missing" onClick={() => openEdit(t)}
                             title="No buy price yet — the poller never sets one. Click to add yours.">+ price</button>
+                  ) : t.buy_orig ? (
+                    // Paid in another currency: that first, the euros every total uses below it.
+                    <span className="buy-fx"
+                          title={`Paid ${t.buy_orig.amount.toFixed(2)} ${t.buy_orig.currency} · 1 ${t.buy_orig.currency} = ${t.buy_orig.rate} EUR (ECB${t.buy_orig.date ? ", " + t.buy_orig.date : ""})`}>
+                      <span className="buy-orig">{t.buy_orig.amount.toFixed(2)} {t.buy_orig.currency}</span>
+                      <span className="buy-eur">= {t.buy_price.toFixed(2)} EUR</span>
+                    </span>
                   ) : (
                     `${t.buy_price.toFixed(2)}`
                   )}

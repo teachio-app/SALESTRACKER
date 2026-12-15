@@ -322,12 +322,16 @@ create trigger todos_stamp_done
 --
 -- `channel` namespaces the key, so a third alerter needs no new table. Rows are
 -- tiny and write-once; prune with
---     delete from alert_log where at < now() - interval '180 days' and channel <> 'solo';
+--     delete from alert_log where at < now() - interval '180 days' and channel not in ('solo', 'buy-fx', 'payout');
 -- if it ever matters.
 --
 -- Channel 'solo' is not an alert: it is the set of purchases that are ours
 -- alone, not shared 50/50 with the partner (key = tickets.id; see lib/solo.ts).
 -- It lives here so that feature needed no new column. Never prune it.
+--
+-- Channel 'buy-fx' is not an alert either: what a purchase cost in the currency
+-- it was paid in, key = "<tickets.id>|<currency>|<amount>|<rate>|<rate date>"
+-- (buy_price holds the EUR; see lib/buyOrigin.ts). Never prune it either.
 create table if not exists alert_log (
   channel text not null,
   key     text not null,
