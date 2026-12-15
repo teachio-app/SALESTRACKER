@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { PAYOUT_CATEGORIES } from "@/lib/payoutLog";
 import { supabaseAdmin } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
@@ -40,6 +41,9 @@ export async function GET() {
   const { data, error } = await db
     .from("entries")
     .select("*")
+    // Payouts live in this table too (lib/payoutLog.ts) but are not cash entries:
+    // the sales they pay for are already counted. They have their own route.
+    .or(`category.is.null,category.not.in.(${PAYOUT_CATEGORIES.join(",")})`)
     .order("occurred_at", { ascending: false })
     .order("created_at", { ascending: false });
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });

@@ -10,6 +10,7 @@ import EntryModal, { emptyEntry } from "@/app/EntryModal";
 import Sidebar from "./Sidebar";
 import LinkModal from "./LinkModal";
 import { DashProvider, type DashCtx } from "./DashContext";
+import { PAYOUT_DONE, PAYOUT_OPEN } from "@/lib/payoutLog";
 
 // Owns the ticket data and the modals for the whole dashboard, and hands them to
 // both pages (events table, charts) through context — so the sidebar's Add
@@ -23,6 +24,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [entriesError, setEntriesError] = useState<string | null>(null);
   const [todosError, setTodosError] = useState<string | null>(null);
+  // Review's Payouts tab — see lib/payoutLog.ts.
+  const [payouts, setPayouts] = useState<CashEntry[]>([]);
+  const [payoutsError, setPayoutsError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Partial<Ticket> | null>(null);
   const [selling, setSelling] = useState<Ticket | null>(null);
   const [linking, setLinking] = useState<Ticket | null>(null);
@@ -37,17 +41,18 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // Signature of the last data we rendered (row count + newest updated_at). A
   // background poll only re-renders when this changes, so an idle tab isn't
   // churning the table every few seconds.
-  const sigRef = useRef({ tickets: "", entries: "", todos: "" });
+  const sigRef = useRef({ tickets: "", entries: "", todos: "", payouts: "" });
 
   async function load(silent = false) {
     if (!silent) setLoading(true);
     // allSettled, not all: these lists live in separate tables and one being
     // unreachable (e.g. `todos` before schema.sql has been re-run) must not
     // take the others' pages down with it.
-    const [t, e, d] = await Promise.allSettled([
+    const [t, e, d, p] = await Promise.allSettled([
       fetchList<Ticket>("/api/tickets"),
       fetchList<CashEntry>("/api/entries"),
       fetchList<Todo>("/api/todos"),
+      fetchList<CashEntry>("/api/payouts"),
     ]);
 
     if (t.status === "fulfilled") {
@@ -86,7 +91,36 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       if (!silent) setTodos([]);
     }
 
+    if (p.status === "fulfilled") {
+      // A tick changes the category, which a count + updated_at signature sees.
+      const sig = signature(p.value) + "|" + p.value.map((x) => x.category).join("");
+      if (sig !== sigRef.current.payouts) {
+        sigRef.current.payouts = sig;
+        setPayouts(p.value);
+      }
+      setPayoutsError(null);
+    } else {
+      setPayoutsError(message(p.reason));
+      if (!silent) setPayouts([]);
+    }
+
     if (!silent) setLoading(false);
+  }
+
+  // Tick a payout off (or back on). Instant on screen; the refetch reconciles.
+  async function tickPayout(id: string, done: boolean) {
+    setPayouts((prev) => prev.map((x) => (x.id === id ? { ...x, category: done ? PAYOUT_DONE : PAYOUT_OPEN } : x)));
+    const res = await fetch("/api/payouts", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, done }),
+    });
+    if (!res.ok) {
+      const b = await res.json().catch(() => ({}));
+      setPayoutsError("Couldn't save the tick: " + (b.error ?? res.status));
+      sigRef.current.payouts = "";
+    }
+    load(true);
   }
 
   // Live-ish: poll every 15s so a sale the mail poller just added appears without
@@ -412,6 +446,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
     todos,
     todosError,
+    payouts,
+    payoutsError,
+    tickPayout,
     saveTodo,
     removeTodo,
     clearDoneTodos,

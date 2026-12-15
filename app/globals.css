@@ -1664,3 +1664,31 @@ td.empty, .link-list .empty { border: 0; background: none; border-radius: 0; }
 @media (prefers-reduced-motion: reduce) {
   .main, .modal, .modal-overlay, .login-card, .bulk-bar, .tk-menu-pop { animation: none; }
 }
+
+/* ── Review tabs: Sales | Payouts ──────────────────────────────────── */
+.tab-count {
+  margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 10.5px;
+  background: var(--accent-dim); color: var(--accent-text); border: 1px solid var(--accent-line);
+}
+
+/* A payout to tick off: what came in, and what the tracker did with each sale. */
+.payout-row { align-items: flex-start; }
+.payout-row input.todo-check { margin-top: 2px; }
+.payout-head { display: flex; align-items: baseline; gap: 12px; }
+.payout-head .todo-text { flex: 1 1 auto; }
+.payout-amount { flex: 0 0 auto; font-size: 14px; font-weight: 650; color: var(--good-text); }
+.payout-platform {
+  padding: 0 6px; border-radius: 999px; border: 1px solid var(--border-strong);
+  color: var(--text-2); font-size: 10.5px; font-weight: 600;
+}
+.payout-lines { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 3px; }
+.payout-lines li {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px;
+  font-size: 12px; color: var(--text-2);
+}
+.payout-ev { color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+.payout-code { color: var(--text-3); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.payout-paid { font-size: 10.5px; font-weight: 600; }
+.payout-paid.is-marked { color: var(--good-text); }
+.payout-paid.is-already { color: var(--text-3); }
+.payout-paid.is-none { color: var(--warn-text); }

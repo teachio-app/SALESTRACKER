@@ -60,6 +60,11 @@ export type DashCtx = {
   removeTodo: (id: string) => Promise<void>;
   /** Delete every finished item in one call. */
   clearDoneTodos: () => Promise<void>;
+
+  /** Payouts from the mail, to tick off in Review (lib/payoutLog.ts). Newest first. */
+  payouts: CashEntry[];
+  payoutsError: string | null;
+  tickPayout: (id: string, done: boolean) => Promise<void>;
 };
 
 const Ctx = createContext<DashCtx | null>(null);

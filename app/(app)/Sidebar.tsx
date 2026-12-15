@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { todoCounts } from "@/lib/supabase";
 import Icon, { type IconName } from "@/app/Icon";
+import { PAYOUT_OPEN } from "@/lib/payoutLog";
 import { useDash } from "./DashContext";
 
 // Rename the app here.
@@ -13,8 +14,10 @@ type NavItem = { href: string; label: string; icon: IconName; badge: number; ale
 
 export default function Sidebar() {
   const path = usePathname();
-  const { openAdd, openEntry, tickets, todos } = useDash();
-  const reviewCount = tickets.filter((t) => t.needs_review).length;
+  const { openAdd, openEntry, tickets, todos, payouts } = useDash();
+  // Sales waiting to be linked, and payouts not ticked off yet.
+  const reviewCount = tickets.filter((t) => t.needs_review).length
+    + payouts.filter((p) => p.category === PAYOUT_OPEN).length;
   const todoCount = todoCounts(todos);
 
   // The money pages first, then the tools that feed them.

@@ -3,52 +3,75 @@ import { fetchNewEmails } from "@/lib/mail";
 import { salesAccount, stateKeyFor } from "@/lib/mailAccount";
 import { processEmail, type ParsedSale } from "@/lib/parsers";
 import { isViagogoPayment, parseViagogoPayment } from "@/lib/parsers/viagogoPayment";
-import { supabaseAdmin, saleTotals, saleFill, shareOf, SHARED, type SaleFill, type Ticket } from "@/lib/supabase";
+import { supabaseAdmin, saleFill, SHARED, type SaleFill } from "@/lib/supabase";
 import { eurRate, BASE_CURRENCY, type FxRate } from "@/lib/fx";
-import { soloIds } from "@/lib/solo";
 import { notifyDiscord, notifyPayment, notifySeatiksPayout, notifyUnparsedSale } from "@/lib/discord";
 import { isSeatiksPayout, parseSeatiksPayout } from "@/lib/parsers/seatiksPayout";
-import { planSeatiksPayout, type PayoutRow } from "@/lib/payouts";
-import { claimAlert } from "@/lib/alertLog";
+import { planSeatiksPayout, type PayoutRow, type PayoutPlan } from "@/lib/payouts";
+import { claimAlert, releaseAlert } from "@/lib/alertLog";
+import {
+  seatiksPayoutRows, viagogoPayoutRows, seatiksPayoutKey, viagogoPayoutKey, type PayoutEntryRow,
+} from "@/lib/payoutLog";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 type Db = ReturnType<typeof supabaseAdmin>;
 
-const norm = (s: string | null | undefined) =>
-  (s ?? "").toLowerCase().replace(/\s+/g, "").replace(/[–—]/g, "-");
+/**
+ * Has this sale been recorded already — as a REVIEW row (external_id), or as a
+ * fill on a purchase it was linked to (the fill keeps the sale's ext)?
+ *
+ * Every sale now goes to Review and is linked by hand, and linking deletes the
+ * REVIEW row. Checking external_id alone would then let a second mail about
+ * the same sale (viagogo's "Deliver the tickets" reminder carries the whole
+ * sale block) put it in Review again.
+ */
+async function alreadyRecorded(db: Db, ext: string): Promise<boolean> {
+  // No key, nothing to compare: [{}] would match every sale ever recorded.
+  if (!ext) return false;
+  const { data: row, error } = await db.from("tickets").select("id").eq("external_id", ext).limit(1);
+  if (error) throw new Error(`duplicate check failed: ${error.message}`);
+  if (row?.length) return true;
+  const { data: fill, error: e2 } = await db.from("tickets").select("id").contains("sales", JSON.stringify([{ ext }])).limit(1);
+  if (e2) throw new Error(`duplicate check failed: ${e2.message}`);
+  return !!fill?.length;
+}
 
-const seatKey = (r: { section: string | null; seat_row: string | null; seats: string | null }) =>
-  `${norm(r.section)}|${norm(r.seat_row)}|${norm(r.seats)}`;
+/** Sold rows, for matching a payout to the sales it pays — REVIEW rows included. */
+async function soldRows(db: Db): Promise<PayoutRow[]> {
+  const { data, error } = await db
+    .from("tickets")
+    .select("id,event_name,source,order_ref,qty_sold,sell_price,currency,paid_out,sold_at,sales")
+    .gt("qty_sold", 0);
+  if (error) throw new Error(`payout read failed: ${error.message}`);
+  return (data ?? []) as PayoutRow[];
+}
 
-type MatchResult =
-  | { kind: "duplicate" }
-  | { kind: "match"; row: Ticket }
-  | { kind: "none" };
+/** Tick "Paid" on what the plan matched. */
+async function applyPayout(db: Db, plan: PayoutPlan): Promise<boolean> {
+  let ok = true;
+  for (const u of plan.updates) {
+    const { error } = await db.from("tickets").update({ paid_out: u.paid_out, sales: u.sales }).eq("id", u.id);
+    if (error) { console.error("Payout update failed:", error); ok = false; }
+  }
+  return ok;
+}
 
 /**
- * Link a sale to the purchase it belongs to by SEAT + event date — the event
- * name is ignored (the owner names events in slang, and platforms name them
- * differently). Matches only when the seat identity is exact and unambiguous;
- * anything else falls through to the review queue for manual linking.
+ * Put a payout on Review's Payouts tab, once. The claim is what makes a payout
+ * mail read twice show up — and ping — once; a failed insert hands it back.
  */
-async function findMatch(db: Db, sale: ParsedSale): Promise<MatchResult> {
-  // Already processed (inserted or matched before)? external_id is unique.
-  const { data: dup } = await db
-    .from("tickets").select("id").eq("external_id", sale.externalId).maybeSingle();
-  if (dup) return { kind: "duplicate" };
-
-  const key = `${norm(sale.section)}|${norm(sale.seatRow)}|${norm(sale.seats)}`;
-  const hasSeat = norm(sale.section) !== "" || norm(sale.seats) !== "";
-  if (!hasSeat || !sale.eventDate) return { kind: "none" }; // GA / no date → review
-
-  const { data: cands } = await db
-    .from("tickets").select("*").eq("event_date", sale.eventDate).neq("status", "sold");
-  const matches = ((cands ?? []) as Ticket[]).filter(
-    (r) => r.qty_sold < r.qty_total && seatKey(r) === key && (norm(r.section) !== "" || norm(r.seats) !== "")
-  );
-  return matches.length === 1 ? { kind: "match", row: matches[0] } : { kind: "none" };
+async function recordPayout(db: Db, key: string, rows: PayoutEntryRow[]): Promise<"new" | "duplicate" | "failed"> {
+  const claim = await claimAlert("payout", key);
+  if (!claim.ok && claim.reason === "duplicate") return "duplicate";
+  const { error } = await db.from("entries").insert(rows);
+  if (error) {
+    console.error("Payout record failed:", error);
+    if (claim.ok) await releaseAlert("payout", key);
+    return "failed";
+  }
+  return "new";
 }
 
 /**
@@ -119,53 +142,47 @@ export async function GET(req: Request) {
   const { emails, commit, info } = fetched;
   const db = supabaseAdmin();
   const stats = {
-    mailbox: sales.account.user, processed: emails.length, matched: 0, review: 0, duplicate: 0, paid: 0, skipped: 0,
+    mailbox: sales.account.user, processed: emails.length, review: 0, duplicate: 0, paid: 0, skipped: 0,
     alreadyAnnounced: 0, info,
   };
   let failed = false;
 
   for (const email of emails) {
-    // Seatiks "Your wallet has been credited" → no ticket row; tick "Paid" on
-    // the sales it lists (by sale code, else by event + qty + amount) and post
-    // it to the payments channel. See lib/payouts.ts.
-    if (isSeatiksPayout(email)) {
-      const payout = parseSeatiksPayout(email);
-      if (!payout) { stats.skipped++; continue; }
-      const { data: open, error: readErr } = await db
-        .from("tickets")
-        .select("id,event_name,source,order_ref,qty_sold,sell_price,currency,paid_out,sold_at,sales")
-        .gt("qty_sold", 0);
-      if (readErr) { console.error("Payout read failed:", readErr); failed = true; continue; }
-      const plan = planSeatiksPayout(payout.items, (open ?? []) as PayoutRow[]);
-      for (const u of plan.updates) {
-        const { error } = await db.from("tickets").update({ paid_out: u.paid_out, sales: u.sales }).eq("id", u.id);
-        if (error) { console.error("Payout update failed:", error); failed = true; }
-      }
-      await notifySeatiksPayout(payout, plan);
-      stats.paid++;
-      continue;
-    }
+    // A payout mail — a Seatiks wallet credit or a viagogo payment — makes no
+    // ticket row. It ticks "Paid" on the sales it lists (by sale code, else by
+    // event + qty + amount; see lib/payouts.ts), goes on Review's Payouts tab
+    // to be ticked off, and is posted to the payments channel.
+    const seatiks = isSeatiksPayout(email) ? parseSeatiksPayout(email) : null;
+    const viagogo = !seatiks && isViagogoPayment(email) ? parseViagogoPayment(email) : null;
+    if (isSeatiksPayout(email) && !seatiks) { stats.skipped++; continue; }
+    if (!seatiks && isViagogoPayment(email) && !viagogo) { stats.skipped++; continue; }
 
-    // Viagogo payout email → no ticket row, but tick "Paid" on the sales it
-    // covers (match by viagogo Order ID = the row's order_ref) and notify.
-    if (isViagogoPayment(email)) {
-      const payment = parseViagogoPayment(email);
-      if (payment) {
-        const orderIds = payment.items.map((i) => i.orderId).filter(Boolean);
-        let markedPaid = 0;
-        if (orderIds.length) {
-          const { data } = await db
-            .from("tickets")
-            .update({ paid_out: true })
-            .in("order_ref", orderIds)
-            .eq("paid_out", false) // only flip the ones still unpaid, for an honest count
-            .select("id");
-          markedPaid = data?.length ?? 0;
+    if (seatiks || viagogo) {
+      const today = new Date().toISOString().slice(0, 10);
+      try {
+        const open = await soldRows(db);
+        // viagogo's lines are matched the same way as Seatiks': by the order
+        // number on a sale (a fill's ref, or the row's order_ref), so a
+        // purchase with several linked sales is paid sale by sale.
+        const vItems = viagogo
+          ? viagogo.items.map((i) => ({
+              code: i.orderId, eventName: i.eventName, eventDate: null, qty: i.qty, amount: i.amount, currency: viagogo.currency,
+            }))
+          : [];
+        const plan = planSeatiksPayout(seatiks ? seatiks.items : vItems, open);
+        if (!(await applyPayout(db, plan))) failed = true;
+        const rec = seatiks
+          ? await recordPayout(db, seatiksPayoutKey(seatiks), seatiksPayoutRows(seatiks, plan, today))
+          : await recordPayout(db, viagogoPayoutKey(viagogo!), viagogoPayoutRows(viagogo!, plan, vItems, today));
+        if (rec === "failed") { failed = true; continue; } // retried next run, ping included
+        if (rec === "new") {
+          if (seatiks) await notifySeatiksPayout(seatiks, plan);
+          else await notifyPayment(viagogo!, plan.matches.filter((m) => !m.alreadyPaid).length);
         }
-        await notifyPayment(payment, markedPaid);
         stats.paid++;
-      } else {
-        stats.skipped++;
+      } catch (e) {
+        console.error(e);
+        failed = true;
       }
       continue;
     }
@@ -188,8 +205,16 @@ export async function GET(req: Request) {
       continue;
     }
 
-    const m = await findMatch(db, sale);
-    if (m.kind === "duplicate") { stats.duplicate++; continue; }
+    // Every sale goes to Review; none is linked to a purchase automatically.
+    // Seat matching guessed wrong often enough that the owner links each one
+    // by hand (drag it onto its purchase, or Link).
+    try {
+      if (await alreadyRecorded(db, sale.externalId)) { stats.duplicate++; continue; }
+    } catch (e) {
+      console.error(e);
+      failed = true;
+      continue;
+    }
 
     const at = email.date.toISOString().slice(0, 10);
 
@@ -204,40 +229,8 @@ export async function GET(req: Request) {
       continue;
     }
 
-    if (m.kind === "match") {
-      // Split like the purchase it lands on: half, unless that purchase is solo.
-      let share: number;
-      try {
-        share = shareOf({ solo: (await soloIds([m.row.id])).has(m.row.id) });
-      } catch (e) {
-        console.error(e);
-        failed = true;
-        continue;
-      }
-      // APPEND this sale as a fill onto the purchase — so a batch selling in
-      // parts accumulates instead of overwriting. Per-fill ext dedups reprocesses.
-      const existing: SaleFill[] = Array.isArray(m.row.sales) ? m.row.sales : [];
-      if (existing.some((f) => f.ext === sale.externalId)) { stats.duplicate++; continue; }
-      const fills = [...existing, fillFrom(sale, at, share, fx)];
-      const t = saleTotals(fills);
-      const { error } = await db.from("tickets").update({
-        sales: fills,
-        qty_sold: Math.min(m.row.qty_total, t.qty),
-        sell_price: t.amount,
-        status: "sold",
-        sold_at: email.date.toISOString(),
-        order_ref: sale.orderRef ?? m.row.order_ref,
-        external_id: m.row.external_id ?? sale.externalId, // stamp once for dedup
-      }).eq("id", m.row.id);
-      if (error) { console.error("Match update failed:", error); failed = true; continue; }
-      stats.matched++;
-      if (!(await announceSale(sale))) stats.alreadyAnnounced++;
-      continue;
-    }
-
-    // No confident match → record the sale but flag it so it lands in the
-    // review queue, where it can be linked to a purchase by hand. Split as
-    // shared, the default; linking it to a solo purchase makes it whole again.
+    // Recorded as shared, the default; linking it to a solo purchase makes it
+    // whole again.
     const fill = fillFrom(sale, at, SHARED, fx);
     const { error } = await db.from("tickets").insert({
       event_name: sale.eventName,
