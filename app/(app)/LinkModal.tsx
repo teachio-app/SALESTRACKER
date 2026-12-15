@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { canTakeSale, isBulk, type Ticket } from "@/lib/supabase";
+import { canTakeSale, isBulk, SHARED, splitFill, saleTotals, type Ticket } from "@/lib/supabase";
 import { useDash } from "./DashContext";
 
 // Manual fallback for a sale the poller couldn't seat-match: pick the purchase
@@ -32,6 +32,12 @@ export default function LinkModal({ reviewRow, onClose }: { reviewRow: Ticket; o
       .slice(0, 40);
   }, [tickets, reviewRow, q]);
 
+  // The whole sale, and what it counts for on a shared purchase (half) — a solo
+  // purchase takes it in full. See shareOf().
+  const fills = reviewRow.sales ?? [];
+  const whole = fills.length ? fills.reduce((n, f) => n + (f.gross ?? f.amount), 0) : reviewRow.sell_price;
+  const half = fills.length ? saleTotals(fills.map((f) => splitFill(f, SHARED))).amount : reviewRow.sell_price;
+
   async function pick(purchase: Ticket) {
     setBusy(true);
     await linkSale(reviewRow, purchase);
@@ -48,7 +54,8 @@ export default function LinkModal({ reviewRow, onClose }: { reviewRow: Ticket; o
         <div className="modal-body">
           <p className="modal-lede">
             <strong>{reviewRow.event_name}</strong> · {reviewRow.event_date ?? "—"} ·
-            {" "}{reviewRow.sell_price.toFixed(2)} {reviewRow.currency}
+            {" "}{whole.toFixed(2)} {reviewRow.currency}
+            {fills.length > 0 && <span className="unknown"> (your half {half.toFixed(2)}; in full on a solo purchase)</span>}
             {[reviewRow.section, reviewRow.seat_row, reviewRow.seats].filter(Boolean).length > 0 &&
               ` · Sec ${reviewRow.section ?? "-"} / Row ${reviewRow.seat_row ?? "-"} / ${reviewRow.seats ?? "-"}`}
           </p>
@@ -62,7 +69,7 @@ export default function LinkModal({ reviewRow, onClose }: { reviewRow: Ticket; o
                   <span className="link-ev">{t.event_name}</span>
                   <span className="link-meta">
                     {t.event_date ?? "—"} · {t.location ?? "—"}
-                    {t.section && ` · Sec ${t.section}`} · buy {t.buy_price.toFixed(0)} · {isBulk(t) ? (t.qty_sold > 0 ? `${t.qty_sold} sold · bulk buy` : "bulk buy") : `${t.qty_sold}/${t.qty_total}`}
+                    {t.section && ` · Sec ${t.section}`} · buy {t.buy_price.toFixed(0)}{t.solo && " · solo"} · {isBulk(t) ? (t.qty_sold > 0 ? `${t.qty_sold} sold · bulk buy` : "bulk buy") : `${t.qty_sold}/${t.qty_total}`}
                   </span>
                 </button>
               ))

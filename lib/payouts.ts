@@ -21,7 +21,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { SeatiksPayoutItem } from "./parsers/seatiksPayout";
-import type { SaleFill } from "./supabase";
+import { platformAmount, type SaleFill } from "./supabase";
 
 export type PayoutRow = {
   id: string;
@@ -51,6 +51,13 @@ const sameEvent = (a: string | null, b: string) => {
   return !!x && !!y && (x === y || x.includes(y) || y.includes(x));
 };
 const cents = (n: number) => Math.round(n * 100);
+
+// A payout quotes what the platform paid, in its own currency. Our fills hold
+// our HALF of a shared sale, converted to EUR — so the comparison is made
+// against the whole amount as the platform paid it (see platformAmount()).
+const fillCurrency = (f: SaleFill | undefined, rowCurrency: string) => f?.orig?.currency ?? rowCurrency;
+const samePay = (f: SaleFill, item: { qty: number | null; amount: number }) =>
+  f.qty === item.qty && cents(platformAmount(f)) === cents(item.amount);
 
 export function planSeatiksPayout(items: SeatiksPayoutItem[], rows: PayoutRow[]): PayoutPlan {
   // Working copies, so a row matched by two items sees the first one's change.
@@ -83,7 +90,7 @@ export function planSeatiksPayout(items: SeatiksPayoutItem[], rows: PayoutRow[])
           // with this quantity and amount; failing that, trust the code and pay
           // the row.
           const fill = r.sales.length > 1
-            ? r.sales.find((f) => !f.paid && f.qty === item.qty && cents(f.amount) === cents(item.amount))
+            ? r.sales.find((f) => !f.paid && samePay(f, item))
             : r.sales[0];
           if (fill) fill.paid = true;
           else if (r.sales.length > 1) r.sales.forEach((f) => { f.paid = true; });
@@ -96,12 +103,16 @@ export function planSeatiksPayout(items: SeatiksPayoutItem[], rows: PayoutRow[])
     if (!hit) {
       const candidates: { row: PayoutRow & { sales: SaleFill[] }; fill: SaleFill | null; at: string }[] = [];
       for (const r of work.values()) {
-        if ((r.source ?? "") !== "seatix" || r.currency !== item.currency || !sameEvent(r.event_name, item.eventName ?? "")) continue;
+        if ((r.source ?? "") !== "seatix" || !sameEvent(r.event_name, item.eventName ?? "")) continue;
         if (r.sales.length > 1) {
           for (const f of r.sales) {
-            if (!f.paid && !f.ref && f.qty === item.qty && cents(f.amount) === cents(item.amount)) candidates.push({ row: r, fill: f, at: f.at ?? r.sold_at ?? "" });
+            if (!f.paid && !f.ref && fillCurrency(f, r.currency) === item.currency && samePay(f, item)) candidates.push({ row: r, fill: f, at: f.at ?? r.sold_at ?? "" });
           }
-        } else if (!r.paid_out && !r.order_ref && r.qty_sold === item.qty && cents(r.sell_price) === cents(item.amount)) {
+        } else if (
+          !r.paid_out && !r.order_ref && r.qty_sold === item.qty &&
+          fillCurrency(r.sales[0], r.currency) === item.currency &&
+          cents(r.sales[0] ? platformAmount(r.sales[0]) : r.sell_price) === cents(item.amount)
+        ) {
           candidates.push({ row: r, fill: r.sales[0] ?? null, at: r.sold_at ?? "" });
         }
       }

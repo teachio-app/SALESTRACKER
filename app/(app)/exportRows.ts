@@ -56,6 +56,7 @@ const CSV_COLUMNS: Col[] = [
   { header: "Profit", value: profitStr, num: true },
   { header: "ROI", value: roiStr, num: true },
   { header: "Paid", value: paidStr },
+  { header: "Split", value: (t) => (t.needs_review ? "" : t.solo ? "Solo" : "Shared 50/50") },
   { header: "Order #", value: (t) => t.order_ref ?? "" },
   { header: "Source", value: (t) => t.source ?? "" },
   { header: "Sold at", value: (t) => t.sold_at?.slice(0, 10) ?? "" },
@@ -78,6 +79,7 @@ const PDF_COLUMNS: Col[] = [
   { header: "Profit", value: profitStr, num: true },
   { header: "ROI", value: roiStr, num: true },
   { header: "Paid", value: paidStr },
+  { header: "Split", value: (t) => (t.needs_review ? "" : t.solo ? "Solo" : "Shared 50/50") },
 ];
 
 // ── CSV ───────────────────────────────────────────────────────────────

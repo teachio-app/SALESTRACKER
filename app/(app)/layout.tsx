@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  saleTotals, isBulk, earlyEvents, eventKey, withEarly, type CashEntry, type Ticket, type Todo,
+  saleTotals, isBulk, earlyEvents, eventKey, withEarly, type CashEntry, type Ticket, type Todo, splitFill, shareOf, reshare,
 } from "@/lib/supabase";
 import PurchaseModal, { EMPTY_PURCHASE } from "@/app/PurchaseModal";
 import SellModal from "@/app/SellModal";
@@ -175,6 +175,30 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     load(true);
   }
 
+  // Solo / shared for the table's selection. The server re-splits the sales
+  // that know their whole amount; the same is done here so the screen agrees
+  // straight away.
+  async function setSoloMany(ids: string[], on: boolean) {
+    if (!ids.length) return;
+    const hit = new Set(ids);
+    setTickets((prev) => prev.map((x) => {
+      if (!hit.has(x.id)) return x;
+      const sales = reshare(x.sales, shareOf({ solo: on }));
+      return { ...x, solo: on, sales, sell_price: saleTotals(sales).amount };
+    }));
+    const res = await fetch("/api/tickets", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, solo: on }),
+    });
+    if (!res.ok) {
+      const b = await res.json().catch(() => ({}));
+      setError(`Update failed: ${b.error ?? res.status}`);
+      resync();
+    }
+    load(true);
+  }
+
   // ── Cash entries ── same optimistic pattern as tickets, own error slot.
   async function saveEntry(e: Partial<CashEntry>) {
     const method = e.id ? "PATCH" : "POST";
@@ -322,6 +346,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     openLink: (t) => setLinking(t),
     removeMany,
     patchMany,
+    setSoloMany,
     earlyEvents: early,
     setPayoutEarly,
     // Move the review row's sell side onto the chosen purchase, then delete the
@@ -330,7 +355,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       setLinking(null);
       setTickets((prev) => prev.filter((x) => x.id !== reviewRow.id));
       // Move the review row's sales onto the purchase and re-sum the aggregates.
-      const fills = [...(purchase.sales ?? []), ...(reviewRow.sales ?? [])];
+      // Each is split like the purchase: half, or in full on a solo one. A
+      // REVIEW sale from before the split was recorded at the platform's whole
+      // amount, which is what splitFill() takes it to be.
+      const fills = [
+        ...(purchase.sales ?? []),
+        ...(reviewRow.sales ?? []).map((f) => splitFill(f, shareOf(purchase))),
+      ];
       const t = saleTotals(fills);
       // The REVIEW row is deleted only once its sale is safely on the
       // purchase. It used to be deleted regardless, so a failed merge lost
@@ -424,8 +455,10 @@ async function fetchList<T>(url: string): Promise<T[]> {
 
 /** Row count + newest updated_at: changes only when the data actually did, so an
  *  idle tab's 15s poll doesn't re-render the table every time. */
-function signature(rows: { updated_at: string }[]): string {
-  return rows.length + "|" + rows.reduce((m, r) => (r.updated_at > m ? r.updated_at : m), "");
+function signature(rows: { updated_at: string; solo?: boolean }[]): string {
+  // Solo lives outside the row (lib/solo.ts), so marking one doesn't move updated_at.
+  return rows.length + "|" + rows.reduce((m, r) => (r.updated_at > m ? r.updated_at : m), "")
+    + "|" + rows.filter((r) => r.solo).length;
 }
 
 function message(e: unknown): string {

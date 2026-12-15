@@ -2,8 +2,10 @@
 
 import { useState } from "react";
 import {
-  TICKET_TYPES, CURRENCIES, saleTotals, isBulk, withEarly, type Ticket, type SaleFill,
+  TICKET_TYPES, CURRENCIES, saleTotals, isBulk, withEarly, reshare, shareOf, type Ticket, type SaleFill,
 } from "@/lib/supabase";
+import { BASE_CURRENCY, round2, toBase } from "@/lib/fx";
+import { useEurRate, FxNote } from "./useEurRate";
 
 // ─────────────────────────────────────────────────────────────
 // Add / edit a purchase, including its individual sales. A batch can sell in
@@ -14,6 +16,12 @@ import {
 // is stored (buy_price); per-ticket is total ÷ count. Typing in either box
 // rewrites the other, so they cannot disagree — which is exactly what a pair of
 // independently-editable fields would eventually do.
+//
+// Shared 50/50 with the partner unless ticked Solo: the price typed is the
+// owner's half, and so is every sale (see shareOf() in lib/supabase.ts). A sale's
+// box takes the WHOLE amount the platform paid; the half that counts is shown
+// beside it. A price paid in another currency is converted to EUR on save, at
+// the ECB rate of the purchase date — every total adds EUR to EUR.
 // ─────────────────────────────────────────────────────────────
 
 export const EMPTY_PURCHASE: Partial<Ticket> = {
@@ -39,6 +47,7 @@ export const EMPTY_PURCHASE: Partial<Ticket> = {
   flagged: false,
   flag_note: "",
   sales: [],
+  solo: false,
 };
 
 /** Money in, money out — tolerate "375,60" as well as "375.60". */
@@ -79,11 +88,31 @@ export default function PurchaseModal({
 
   const fills: SaleFill[] = form.sales ?? [];
   const soldTotals = saleTotals(fills);
+  const share = shareOf(form);
   const setFills = (next: SaleFill[]) => set("sales", next);
   const setFill = (i: number, patch: Partial<SaleFill>) =>
     setFills(fills.map((f, j) => (j === i ? { ...f, ...patch } : f)));
+  // New sales are typed whole and split to the purchase's share.
   const addFill = () =>
-    setFills([...fills, { qty: 1, amount: 0, at: new Date().toISOString().slice(0, 10) }]);
+    setFills([...fills, { qty: 1, amount: 0, gross: 0, share, at: new Date().toISOString().slice(0, 10) }]);
+  // A sale that knows its whole amount is edited as the whole; one from before
+  // the split existed is edited as the number that counts, as it always was.
+  // A hand-typed amount replaces the converted one, so the original goes.
+  const editFillAmount = (i: number, f: SaleFill, text: string) => {
+    const v = toNum(text);
+    if (f.gross == null) return setFill(i, { amount: v });
+    setFill(i, { gross: v, amount: round2(v * (f.share ?? share)), orig: undefined });
+  };
+  // Solo on or off re-splits the sales straight away, so the numbers on screen
+  // are the ones that will be saved.
+  const setSolo = (on: boolean) =>
+    setForm((f) => ({ ...f, solo: on, sales: reshare(f.sales, shareOf({ solo: on })) }));
+
+  // A purchase paid in another currency: the boxes hold that currency, and the
+  // total is converted on save at the rate of the day it was bought.
+  const payCurrency = form.currency ?? BASE_CURRENCY;
+  const foreign = payCurrency !== BASE_CURRENCY;
+  const buyFx = useEurRate(payCurrency, form.purchase_date);
   const removeFill = (i: number) => setFills(fills.filter((_, j) => j !== i));
 
   // Early payout is the event's, and is kept on sales: with no sale on this
@@ -123,12 +152,17 @@ export default function PurchaseModal({
   }
 
   const invalid = !form.event_name?.trim() || !form.location?.trim();
+  const noRate = foreign && !buyFx.rate;
 
   function submit() {
+    if (invalid || noRate) return;
     // Derive the row aggregates from the fills so they never drift from the list.
     const t = saleTotals(fills);
     onSave({
       ...form,
+      buy_price: foreign ? toBase(form.buy_price ?? 0, buyFx.rate!.rate) : form.buy_price ?? 0,
+      currency: BASE_CURRENCY,
+      solo: !!form.solo,
       sales: withEarly(fills, early),
       sell_price: t.amount,
       qty_sold: bulk ? t.qty : Math.min(count, t.qty),
@@ -208,8 +242,8 @@ export default function PurchaseModal({
             <Field label="Total price" hint={!bulk && count > 1 ? `${count} × per-ticket` : undefined}>
               <input inputMode="decimal" value={totalText} onChange={(e) => editTotal(e.target.value)} placeholder="375.60" />
             </Field>
-            <Field label="Currency">
-              <select value={form.currency ?? "EUR"} onChange={(e) => set("currency", e.target.value)}>
+            <Field label="Paid in" hint={foreign ? "saved in EUR" : undefined}>
+              <select value={payCurrency} onChange={(e) => set("currency", e.target.value)}>
                 {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}
               </select>
             </Field>
@@ -232,6 +266,8 @@ export default function PurchaseModal({
             </Field>
           </div>
 
+          <FxNote amount={total} currency={payCurrency} fx={buyFx} />
+
           {/* A pile of tickets on one price, where counting them isn't worth the
               typing: no count, so sales keep coming without the row filling up,
               and the cost is paid back first (see the bulk notes in supabase.ts). */}
@@ -246,12 +282,26 @@ export default function PurchaseModal({
             </span>
           </label>
 
+          {/* Shared with the partner is the default and needs nothing ticked. */}
+          <label className={"bulk-box solo-box" + (form.solo ? " is-on" : "")}>
+            <input type="checkbox" checked={!!form.solo} onChange={(e) => setSolo(e.target.checked)} />
+            <span>
+              <strong>Solo — not shared with your partner</strong>
+              <span className="bulk-sub">
+                {form.solo
+                  ? "These tickets are yours alone: enter the full price, and every sale counts in full."
+                  : "Shared 50/50 by default: the price you enter is your half, and every sale on it counts at half. Tick for tickets that are yours alone."}
+              </span>
+            </span>
+          </label>
+
           {/* Sales — one row per partial sale, so a batch can sell in pieces at
               different prices. sell_price / qty sold are the sums, on save. */}
           <div className="modal-section">
             Sales
             <span className="section-sum">
-              {bulk ? `${soldTotals.qty} sold` : `${soldTotals.qty}/${count} sold`} · {soldTotals.amount.toFixed(2)} {form.currency ?? "EUR"}
+              {bulk ? `${soldTotals.qty} sold` : `${soldTotals.qty}/${count} sold`} · {soldTotals.amount.toFixed(2)} {BASE_CURRENCY}
+              {!form.solo && fills.some((f) => f.gross != null) && " your half"}
               {bulk && total > 0 && ` · ${Math.min(100, Math.round((soldTotals.amount / total) * 100))}% of the cost back`}
             </span>
           </div>
@@ -265,9 +315,15 @@ export default function PurchaseModal({
                          onChange={(e) => setFill(i, { qty: Math.max(0, +e.target.value) })} />
                 </label>
                 <label className="fill-cell">
-                  <span>Amount (total)</span>
-                  <input inputMode="decimal" value={f.amount || ""} placeholder="0.00"
-                         onChange={(e) => setFill(i, { amount: toNum(e.target.value) })} />
+                  <span>{f.gross != null ? "Sale (whole)" : "Amount (total)"}</span>
+                  <input inputMode="decimal" value={(f.gross ?? f.amount) || ""} placeholder="0.00"
+                         onChange={(e) => editFillAmount(i, f, e.target.value)} />
+                  {f.gross != null && (
+                    <span className="fill-mine">
+                      {(f.share ?? share) < 1 ? "½ = " : "= "}{f.amount.toFixed(2)} yours
+                      {f.orig && <> · paid {f.orig.amount.toFixed(2)} {f.orig.currency}</>}
+                    </span>
+                  )}
                 </label>
                 <label className="fill-cell">
                   <span>Date</span>
@@ -319,7 +375,8 @@ export default function PurchaseModal({
         <footer className="modal-foot">
           {invalid && <span className="foot-hint">Event name and location are required</span>}
           <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn btn-primary" disabled={invalid} onClick={submit}>
+          {!invalid && noRate && <span className="foot-hint">Waiting for the {payCurrency} rate</span>}
+          <button className="btn btn-primary" disabled={invalid || noRate} onClick={submit}>
             {form.id ? "Update purchase" : "Add purchase"}
           </button>
         </footer>

@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { round2, toBase, BASE_CURRENCY, type FxRate } from "./fx";
 
 // There was an eagerly-constructed anon/browser client here. Nothing imported it
 // — the UI talks to /api/tickets, which uses the service-role client below — but
@@ -61,6 +62,8 @@ export type Ticket = {
   flagged: boolean;          // user-set "problem with this transaction" flag
   flag_note: string | null;  // what's wrong (bad refund, payment mismatch…), optional
   sales: SaleFill[];         // itemised sales; sell_price/qty_sold are their sums
+  solo?: boolean;            // ours alone, not split with the partner. Not a column: kept in
+                             // alert_log (channel "solo") — see app/api/tickets/route.ts
   profit: number;
   sold_at: string | null;
   created_at: string;
@@ -77,7 +80,14 @@ export type SaleFill = {
   ref?: string | null;  // the platform's sale code, e.g. Seatiks "5865F799" — what payouts list
   paid?: boolean;       // this sale's payout has landed (a row is paid when all its sales are)
   early?: boolean;      // paid once the tickets are transferred, not after the event — see earlyEvents()
+  // The split with the partner — see shareOf(). `amount` is always OUR part.
+  gross?: number;       // what the platform paid for the whole fill, in EUR
+  share?: number;       // our part of it: 0.5 on a shared purchase, 1 on a solo one
+  orig?: FillOrigin;    // as the platform paid it, when that wasn't EUR (see lib/fx.ts)
 };
+
+/** A sale paid in another currency: the platform's amount, and the ECB rate it was converted at. */
+export type FillOrigin = { amount: number; currency: string; rate: number; date?: string };
 
 /** Roll a fills list up into the row aggregates. */
 export function saleTotals(fills: SaleFill[] | null | undefined): { qty: number; amount: number } {
@@ -272,6 +282,66 @@ export function earlyEvents(rows: Pick<Ticket, "event_name" | "event_date" | "sa
   const out = new Set<string>();
   for (const t of rows) if ((t.sales ?? []).some((f) => f.early === true)) out.add(eventKey(t));
   return out;
+}
+
+// ── Shared with the partner ───────────────────────────────────────────
+// Tickets are bought 50/50 with a partner, and the owner types every purchase
+// as their half. Sales used to arrive at the platform's full amount, so a shared
+// purchase sold at cost looked like a 100% profit until the sale was halved by
+// hand. Now every sale is split the same way as its purchase: half by default,
+// in full when the purchase is marked solo.
+//
+// A fill keeps the whole amount (`gross`) next to our part (`amount`), so a
+// purchase switched to or from solo later is re-split from the real number,
+// never from an already-halved one. Fills from before this have no `gross`
+// and are left exactly as they are — except a REVIEW sale being linked, which
+// the poller always recorded at the platform's full amount.
+
+export const SHARED = 0.5;
+
+/** Our part of a purchase's sales. */
+export function shareOf(t: { solo?: boolean } | null | undefined): number {
+  return t?.solo ? 1 : SHARED;
+}
+
+/** A fill split to `share`: our amount is the whole amount times the share. */
+export function splitFill(f: SaleFill, share: number): SaleFill {
+  const gross = f.gross ?? f.amount;
+  return { ...f, gross, share, amount: round2(gross * share) };
+}
+
+/** A purchase's fills re-split after it was switched to or from solo. Fills without a whole amount stay as typed. */
+export function reshare(fills: SaleFill[] | null | undefined, share: number): SaleFill[] {
+  return (fills ?? []).map((f) => (f.gross != null ? splitFill(f, share) : f));
+}
+
+/**
+ * A sale as the platform reported it, made into our fill: converted to EUR at
+ * `fx` when it was paid in another currency, then split to our `share`.
+ */
+export function saleFill(
+  p: { qty: number; amount: number; currency?: string | null; at: string; ext?: string; source?: string; ref?: string | null },
+  share: number,
+  fx: Pick<FxRate, "from" | "rate" | "date"> | null,
+): SaleFill {
+  const foreign = !!fx && fx.from !== BASE_CURRENCY && (p.currency ?? fx.from) === fx.from;
+  const gross = foreign ? toBase(p.amount, fx!.rate) : p.amount;
+  return {
+    qty: p.qty,
+    amount: round2(gross * share),
+    gross,
+    share,
+    at: p.at,
+    ...(p.ext ? { ext: p.ext } : {}),
+    ...(p.source ? { source: p.source } : {}),
+    ...(p.ref ? { ref: p.ref } : {}),
+    ...(foreign ? { orig: { amount: p.amount, currency: fx!.from, rate: fx!.rate, date: fx!.date } } : {}),
+  };
+}
+
+/** What the platform paid for a fill, in the currency it paid in — what its payout mails quote. */
+export function platformAmount(f: SaleFill): number {
+  return f.orig?.amount ?? f.gross ?? f.amount;
 }
 
 /** The same sales with the early mark put on each, or taken off. */

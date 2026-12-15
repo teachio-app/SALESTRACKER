@@ -1,11 +1,17 @@
 "use client";
 
 import { useState } from "react";
-import { type Ticket, saleTotals, isBulk } from "@/lib/supabase";
+import { type Ticket, saleTotals, isBulk, saleFill, shareOf, CURRENCIES } from "@/lib/supabase";
+import { BASE_CURRENCY, round2, toBase } from "@/lib/fx";
+import { useEurRate, FxNote } from "./useEurRate";
 
 // Quick "record a sale" — APPENDS a fill to the batch's sales, so selling part
 // of a batch now and the rest later (at a different price) just adds another
 // entry. Full editing of the list lives in the Edit modal.
+//
+// The amount typed is the WHOLE sale, as the platform paid it, in whatever
+// currency it paid in. What counts is shown underneath: converted to EUR at the
+// ECB rate, and halved on a purchase shared with the partner (see shareOf()).
 
 function toNum(s: string): number {
   const n = parseFloat(s.replace(",", "."));
@@ -25,14 +31,22 @@ export default function SellModal({
   const remaining = bulk ? 0 : Math.max(0, ticket.qty_total - already.qty);
   const [amountText, setAmountText] = useState("");
   const [qty, setQty] = useState(bulk ? 1 : remaining || ticket.qty_total);
+  const [currency, setCurrency] = useState<string>(BASE_CURRENCY);
+  const today = new Date().toISOString().slice(0, 10);
+  const fx = useEurRate(currency, today);
 
   const amount = toNum(amountText);
-  const perTicket = qty > 0 ? amount / qty : 0;
+  const foreign = currency !== BASE_CURRENCY;
+  const gross = foreign ? (fx.rate ? toBase(amount, fx.rate.rate) : 0) : amount;
+  const share = shareOf(ticket);
+  const mine = round2(gross * share);
+  const ready = amount > 0 && qty >= 1 && (!foreign || !!fx.rate);
 
   function save() {
+    if (!ready) return;
     const fills = [
       ...(ticket.sales ?? []),
-      { qty, amount, at: new Date().toISOString().slice(0, 10), source: "manual" },
+      saleFill({ qty, amount, currency, at: today, source: "manual" }, share, foreign ? fx.rate : null),
     ];
     const t = saleTotals(fills);
     onSave({
@@ -69,19 +83,29 @@ export default function SellModal({
                      onChange={(e) => setQty(Math.max(1, +e.target.value))} />
             </label>
             <label className="field">
-              <span className="field-label">Amount (total) <i className="req">*</i></span>
+              <span className="field-label">Sale amount (whole) <i className="req">*</i></span>
               <input inputMode="decimal" autoFocus value={amountText}
                      onChange={(e) => setAmountText(e.target.value)} placeholder="480.00" />
             </label>
             <label className="field">
-              <span className="field-label">Per ticket</span>
-              <input value={amount ? perTicket.toFixed(2) : ""} readOnly placeholder="—" />
+              <span className="field-label">Paid in</span>
+              <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+                {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.code}</option>)}
+              </select>
             </label>
+          </div>
+
+          <FxNote amount={amount} currency={currency} fx={fx} />
+          <div className={"split-note" + (ticket.solo ? " is-solo" : "")}>
+            {ticket.solo
+              ? <>Solo purchase — counts in full{gross > 0 && <>: <strong>{mine.toFixed(2)} EUR</strong></>}</>
+              : <>Shared 50/50 — your half{gross > 0 && <>: <strong>{mine.toFixed(2)} EUR</strong> of {gross.toFixed(2)}</>}</>}
+            {gross > 0 && qty > 1 && <span className="split-per"> · {(gross / qty).toFixed(2)} per ticket</span>}
           </div>
 
           <div className="sell-preview">
             {bulk ? (
-              <BulkPreview ticket={ticket} soldQty={already.qty + qty} sales={already.amount + amount} />
+              <BulkPreview ticket={ticket} soldQty={already.qty + qty} sales={already.amount + mine} />
             ) : remaining > 0 && qty >= remaining
               ? <span>This completes the batch ({ticket.qty_total}/{ticket.qty_total}).</span>
               : <span>After this: <strong>{Math.min(ticket.qty_total, already.qty + qty)}/{ticket.qty_total}</strong> sold.</span>}
@@ -90,7 +114,7 @@ export default function SellModal({
 
         <footer className="modal-foot">
           <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn btn-primary" disabled={!amount || qty < 1} onClick={save}>Add sale</button>
+          <button className="btn btn-primary" disabled={!ready} onClick={save}>Add sale</button>
         </footer>
       </div>
     </div>

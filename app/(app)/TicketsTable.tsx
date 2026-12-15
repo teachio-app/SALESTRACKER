@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 import {
   type Ticket, realizedProfit, realizedRoi, isBulk, costBack, eventPlayed, eventKey, canTakeSale,
+  splitFill, shareOf, saleTotals,
 } from "@/lib/supabase";
 import Icon from "@/app/Icon";
 import { useDash } from "./DashContext";
@@ -37,7 +38,7 @@ function value(t: Ticket, key: SortKey): number | string {
 export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[]; showLink?: boolean }) {
   const {
     remove, setStatus, togglePaid, toggleFlag, openEdit, openSell, copyRow, openLink, save,
-    removeMany, patchMany, earlyEvents, setPayoutEarly, linkSale,
+    removeMany, patchMany, setSoloMany, earlyEvents, setPayoutEarly, linkSale,
   } = useDash();
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "date", dir: 1 });
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -76,9 +77,14 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
     const sale = dragging;
     endDrag();
     if (!sale) return;
-    // It merges two rows and deletes one, so say exactly what goes where.
+    // It merges two rows and deletes one, so say exactly what goes where —
+    // including what the sale will count for once split like the purchase.
+    const split = (sale.sales ?? []).map((f) => splitFill(f, shareOf(purchase)));
+    const whole = split.reduce((n, f) => n + (f.gross ?? f.amount), 0);
+    const counts = saleTotals(split).amount;
     const what = sale.qty_sold + " × " + sale.event_name + (sale.event_date ? " (" + sale.event_date + ")" : "")
-      + " for " + sale.sell_price.toFixed(2) + " " + sale.currency;
+      + " for " + whole.toFixed(2) + " " + sale.currency
+      + (purchase.solo ? " — solo, counts in full" : " — shared, your half: " + counts.toFixed(2));
     const into = purchase.event_name + (purchase.event_date ? " (" + purchase.event_date + ")" : "")
       + ", bought for " + purchase.buy_price.toFixed(2);
     if (!confirm("Link this sale to the purchase?\n\n" + what + "\n→ " + into)) return;
@@ -169,6 +175,16 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
             <option value="">Payout…</option>
             <option value="early">Early — transfer open</option>
             <option value="after">After the event</option>
+          </select>
+          <select className="status-select" value="" aria-label="Set whether the selected purchases are shared with your partner"
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v) bulk(async () => setSoloMany(selectedIds, v === "solo"));
+                    e.target.value = "";
+                  }}>
+            <option value="">Split…</option>
+            <option value="shared">Shared 50/50</option>
+            <option value="solo">Solo — mine alone</option>
           </select>
           {/* The imported rows carry no purchase date — it was never in the
               export — so the only way it gets in is by hand. Doing that one row
@@ -279,6 +295,9 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
                     {t.event_name}
                     {earlyEvents.has(eventKey(t)) && (
                       <span className="early-tag" title="Paid once the tickets are transferred, not after the event">early payout</span>
+                    )}
+                    {t.solo && (
+                      <span className="solo-tag" title="Yours alone — not split with your partner. Sales count in full.">solo</span>
                     )}
                   </div>
                   {t.flagged && t.flag_note && <div className="flag-note">{t.flag_note}</div>}

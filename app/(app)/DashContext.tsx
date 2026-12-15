@@ -40,6 +40,8 @@ export type DashCtx = {
   // twenty rows leaves the table in a state nobody chose.
   removeMany: (ids: string[]) => Promise<void>;
   patchMany: (ids: string[], patch: Partial<Ticket>) => Promise<void>;
+  /** Mark purchases solo (ours alone) or shared 50/50 again; their sales are re-split. */
+  setSoloMany: (ids: string[], on: boolean) => Promise<void>;
 
   // ── Cashflow: manual money in / out, ticket-related or not ──
   entries: CashEntry[];

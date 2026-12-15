@@ -3,7 +3,9 @@ import { fetchNewEmails } from "@/lib/mail";
 import { salesAccount, stateKeyFor } from "@/lib/mailAccount";
 import { processEmail, type ParsedSale } from "@/lib/parsers";
 import { isViagogoPayment, parseViagogoPayment } from "@/lib/parsers/viagogoPayment";
-import { supabaseAdmin, saleTotals, type SaleFill, type Ticket } from "@/lib/supabase";
+import { supabaseAdmin, saleTotals, saleFill, shareOf, SHARED, type SaleFill, type Ticket } from "@/lib/supabase";
+import { eurRate, BASE_CURRENCY, type FxRate } from "@/lib/fx";
+import { soloIds } from "@/lib/solo";
 import { notifyDiscord, notifyPayment, notifySeatiksPayout, notifyUnparsedSale } from "@/lib/discord";
 import { isSeatiksPayout, parseSeatiksPayout } from "@/lib/parsers/seatiksPayout";
 import { planSeatiksPayout, type PayoutRow } from "@/lib/payouts";
@@ -49,14 +51,18 @@ async function findMatch(db: Db, sale: ParsedSale): Promise<MatchResult> {
   return matches.length === 1 ? { kind: "match", row: matches[0] } : { kind: "none" };
 }
 
-/** Build the fill for a parsed sale. */
-function fillFrom(sale: ParsedSale, at: string): SaleFill {
-  return {
-    qty: sale.qty, amount: sale.sellPrice, at, ext: sale.externalId, source: sale.source,
-    // The sale's own code, kept on the fill too: on a purchase that sells in
-    // several fills the row's order_ref can hold only one of them.
-    ...(sale.orderRef ? { ref: sale.orderRef } : {}),
-  };
+/**
+ * Build the fill for a parsed sale: in EUR, and split to our share.
+ *
+ * The sale's own code is kept on the fill too: on a purchase that sells in
+ * several fills the row's order_ref can hold only one of them.
+ */
+function fillFrom(sale: ParsedSale, at: string, share: number, fx: FxRate): SaleFill {
+  return saleFill(
+    { qty: sale.qty, amount: sale.sellPrice, currency: sale.currency, at, ext: sale.externalId, source: sale.source, ref: sale.orderRef },
+    share,
+    fx,
+  );
 }
 
 /**
@@ -187,19 +193,38 @@ export async function GET(req: Request) {
 
     const at = email.date.toISOString().slice(0, 10);
 
+    // Everything is added up in EUR, so a GBP or USD sale is converted at the
+    // ECB rate of its day. No rate, no guess: hold the mail and retry next run.
+    let fx: FxRate;
+    try {
+      fx = await eurRate(sale.currency || BASE_CURRENCY, at);
+    } catch (e) {
+      console.error("Exchange rate failed:", e);
+      failed = true;
+      continue;
+    }
+
     if (m.kind === "match") {
+      // Split like the purchase it lands on: half, unless that purchase is solo.
+      let share: number;
+      try {
+        share = shareOf({ solo: (await soloIds([m.row.id])).has(m.row.id) });
+      } catch (e) {
+        console.error(e);
+        failed = true;
+        continue;
+      }
       // APPEND this sale as a fill onto the purchase — so a batch selling in
       // parts accumulates instead of overwriting. Per-fill ext dedups reprocesses.
       const existing: SaleFill[] = Array.isArray(m.row.sales) ? m.row.sales : [];
       if (existing.some((f) => f.ext === sale.externalId)) { stats.duplicate++; continue; }
-      const fills = [...existing, fillFrom(sale, at)];
+      const fills = [...existing, fillFrom(sale, at, share, fx)];
       const t = saleTotals(fills);
       const { error } = await db.from("tickets").update({
         sales: fills,
         qty_sold: Math.min(m.row.qty_total, t.qty),
         sell_price: t.amount,
         status: "sold",
-        currency: sale.currency,
         sold_at: email.date.toISOString(),
         order_ref: sale.orderRef ?? m.row.order_ref,
         external_id: m.row.external_id ?? sale.externalId, // stamp once for dedup
@@ -211,7 +236,9 @@ export async function GET(req: Request) {
     }
 
     // No confident match → record the sale but flag it so it lands in the
-    // review queue, where it can be linked to a purchase by hand.
+    // review queue, where it can be linked to a purchase by hand. Split as
+    // shared, the default; linking it to a solo purchase makes it whole again.
+    const fill = fillFrom(sale, at, SHARED, fx);
     const { error } = await db.from("tickets").insert({
       event_name: sale.eventName,
       event_date: sale.eventDate,
@@ -222,14 +249,14 @@ export async function GET(req: Request) {
       qty_total: sale.qty,
       qty_sold: sale.qty,
       status: "sold",
-      sell_price: sale.sellPrice,
-      currency: sale.currency,
+      sell_price: fill.amount,
+      currency: BASE_CURRENCY,
       order_ref: sale.orderRef,
       source: sale.source,
       external_id: sale.externalId,
       needs_review: true,
       sold_at: email.date.toISOString(),
-      sales: [fillFrom(sale, at)],
+      sales: [fill],
     });
     if (error && error.code === "23505") { stats.duplicate++; continue; }
     if (error) { console.error("Insert failed:", error); failed = true; continue; }
