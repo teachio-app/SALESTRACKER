@@ -3,7 +3,7 @@
 // a real envelope from this mailbox — the sale ones taken from the messages
 // that produced actual rows, the noise from whatever was flooding that week.
 
-import { shouldOpen, senderDomain, sneakerSaleMail } from "./mailFilter";
+import { shouldOpen, senderDomain, sneakerSaleMail, sneakerSaleMailFromPlatform } from "./mailFilter";
 
 let failed = 0;
 function check(label: string, actual: unknown, expected: unknown) {
@@ -84,6 +84,15 @@ check("cheaper provider", sn("There is a cheaper provider! Nike Air Max"), false
 // row to dedupe against, so reading this too would ping twice.
 check("the ship-by reminder is NOT a second sale", sn("📦 Time to Ship your Nike Tiempo Legend"), false);
 check("a stranger saying sold is still not opened", sn("you sold me a lemon", "friend@example.com"), true);
+
+console.log("\nsneakerSaleMailFromPlatform() — the shared sales inbox");
+const sp = (subject: string, from: string) => sneakerSaleMailFromPlatform({ from, subject });
+check("the forwarded Hypeboost sale", sp("Congratulations! Your item has been sold: Jordan 4 Retro OG", "noreply@hypeboost.com"), true);
+check("a StockX sale", sp("🎉 You Sold Your Nike Dunk Low", "noreply@stockx.com"), true);
+check("viagogo's sale mail is left to the ticket poller", sp("You sold tickets to Eric Clapton", "automated@viagogo.com"), false);
+check("Seatiks' sale mail too", sp("Your tickets have been sold", "info@seatiks.com"), false);
+check("a StockX price alert is still not a sale", sp("💰 New Highest Offer!", "noreply@stockx.com"), false);
+check("a look-alike domain is not StockX", sp("You Sold Your Nike Dunk Low", "x@notstockx.com"), false);
 
 console.log(failed === 0 ? "\nAll checks passed.\n" : `\n${failed} check(s) FAILED.\n`);
 process.exit(failed === 0 ? 0 : 1);

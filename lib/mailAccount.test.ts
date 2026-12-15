@@ -2,7 +2,7 @@
 // Which mailbox a reader ends up on. Getting this wrong is silent in the worst
 // way: the poller logs in somewhere, finds no sales, and answers 200.
 
-import { salesAccount, catchAllAccount, stateKeyFor } from "./mailAccount";
+import { salesAccount, catchAllAccount, stateKeyFor, sneakerMailboxes, SNEAKER_STATE_KEY } from "./mailAccount";
 
 let failed = 0;
 function check(label: string, actual: unknown, expected: unknown) {
@@ -63,6 +63,25 @@ check("sales mailbox gets its own alerter row", stateKeyFor("INBOX@seatix-alert"
 check("the two readers never share a row", stateKeyFor("INBOX", after) !== stateKeyFor("INBOX@seatix-alert", after), true);
 check("a different sales account is a different row",
   stateKeyFor("INBOX", salesAccount({ SALES_IMAP_USER: "other@gmail.com", SALES_IMAP_PASSWORD: "x" })), "INBOX#other@gmail.com");
+
+console.log("\nsneakerMailboxes()");
+const SNEAK = { SNEAKER_IMAP_USER: "Shoes@gmail.com", SNEAKER_IMAP_PASSWORD: "shoe-pass" };
+const labels = (env: Record<string, string>) => sneakerMailboxes(env).boxes.map((b) => b.label);
+check("before the sales switch: only the sneaker inbox", labels({ ...ZOHO, ...SNEAK }), ["sneaker"]);
+check("after it: the sales inbox too", labels({ ...ZOHO, ...SNEAK, ...GMAIL }), ["sneaker", "sales"]);
+check("the sneaker inbox keeps its original watermark row",
+  sneakerMailboxes({ ...SNEAK, ...GMAIL }).boxes[0].stateKey, SNEAKER_STATE_KEY);
+check("the sales inbox gets its own row, not the poller's",
+  sneakerMailboxes({ ...SNEAK, ...GMAIL }).boxes[1].stateKey, "GMAIL@sneaker-alert#sales.box@gmail.com");
+check("only the sales inbox is backfilled",
+  sneakerMailboxes({ ...SNEAK, ...GMAIL }).boxes.map((b) => b.firstRunBackfill > 0), [false, true]);
+check("the same account is not read twice",
+  labels({ ...SNEAK, SALES_IMAP_USER: "shoes@gmail.com", SALES_IMAP_PASSWORD: "x" }), ["sneaker"]);
+check("no sneaker inbox set: the sales inbox still runs", labels({ ...GMAIL }), ["sales"]);
+check("…and says what is missing", sneakerMailboxes({ ...GMAIL }).problems.length, 1);
+const half = sneakerMailboxes({ ...SNEAK, SALES_IMAP_USER: "a@gmail.com" });
+check("half-set SALES_IMAP_* does not stop the sneaker inbox", half.boxes.map((b) => b.label), ["sneaker"]);
+check("…and is reported", /SALES_IMAP_PASSWORD/.test(half.problems.join(" ")), true);
 
 console.log(failed === 0 ? "\nAll checks passed.\n" : `\n${failed} check(s) FAILED.\n`);
 process.exit(failed === 0 ? 0 : 1);

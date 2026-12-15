@@ -4,7 +4,7 @@
 // returned nothing left the watermark where it was and the next run asked for
 // the same dead UIDs again.
 
-import { advanceWatermark } from "./mail";
+import { advanceWatermark, firstRunStart } from "./mail";
 
 let failed = 0;
 function check(label: string, actual: unknown, expected: unknown) {
@@ -34,6 +34,13 @@ for (let run = 0; run < 3; run++) {
   mark = advanceWatermark(to, mark); // nothing fetched → highestSeen stays at mark
 }
 check("three empty runs move it forward, not in circles", mark, 55582 + 45);
+
+console.log("\nfirstRunStart()");
+check("no backfill: start at the top, read nothing", firstRunStart(91, 0), 90);
+check("backfill reads the newest N", firstRunStart(91, 10), 80);
+check("a backfill bigger than the mailbox reads all of it", firstRunStart(91, 200), 0);
+check("an empty mailbox", firstRunStart(1, 200), 0);
+check("a negative backfill is no backfill", firstRunStart(91, -5), 90);
 
 console.log(failed === 0 ? "\nAll checks passed.\n" : `\n${failed} check(s) FAILED.\n`);
 process.exit(failed === 0 ? 0 : 1);

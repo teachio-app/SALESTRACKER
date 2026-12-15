@@ -88,3 +88,80 @@ export function salesAccount(env: Env = process.env): SalesAccount {
 export function stateKeyFor(base: string, sales: SalesAccount): string {
   return sales.source === "SALES_IMAP" ? `${base}#${sales.account.user.toLowerCase()}` : base;
 }
+
+// ── The sneaker alerter's mailboxes ──────────────────────────────
+
+export const SNEAKER_STATE_KEY = "GMAIL@sneaker-alert";
+
+/**
+ * How many of the sales inbox's newest UIDs the sneaker alerter reads the first
+ * time it looks there. The inbox is quiet (90 messages when this was written),
+ * so this covers all of it, and alert_log stops a sale that was already
+ * announced from the sneaker inbox from pinging again.
+ */
+export const SNEAKER_SALES_BACKFILL = 200;
+
+export type SneakerMailbox = {
+  /** Which inbox, for the cron response. */
+  label: "sneaker" | "sales";
+  account: MailAccount;
+  stateKey: string;
+  listOnly: boolean;
+  firstRunBackfill: number;
+};
+
+/**
+ * Every inbox a Hypeboost or StockX sale can arrive in.
+ *
+ * The sneaker Gmail (SNEAKER_IMAP_*) was the only one until Hypeboost's mail
+ * started arriving in the sales inbox instead: a sale on 14.12.2026 landed there
+ * and nothing read it, because the ticket poller skips shoe mail and the sneaker
+ * alerter never looked. So it reads both.
+ *
+ * Each inbox has its own watermark: a UID only means something inside one
+ * mailbox. The sales inbox is left out when it IS the sneaker inbox, and when
+ * SALES_IMAP_* is unset — the fallback there is the Zoho catch-all, which the
+ * sneaker alerter has never read. A half-set SALES_IMAP_* comes back as a
+ * problem rather than a throw, so it cannot stop the sneaker inbox being read.
+ */
+export function sneakerMailboxes(env: Env = process.env): { boxes: SneakerMailbox[]; problems: string[] } {
+  const boxes: SneakerMailbox[] = [];
+  const problems: string[] = [];
+
+  const user = val(env.SNEAKER_IMAP_USER);
+  const pass = val(env.SNEAKER_IMAP_PASSWORD);
+  if (user && pass) {
+    boxes.push({
+      label: "sneaker",
+      account: {
+        host: val(env.SNEAKER_IMAP_HOST) || "imap.gmail.com",
+        port: Number(val(env.SNEAKER_IMAP_PORT) || 993),
+        user,
+        pass,
+      },
+      stateKey: SNEAKER_STATE_KEY,
+      listOnly: false,
+      firstRunBackfill: 0,
+    });
+  } else {
+    problems.push("SNEAKER_IMAP_USER / SNEAKER_IMAP_PASSWORD are not set.");
+  }
+
+  let sales: SalesAccount | null = null;
+  try {
+    sales = salesAccount(env);
+  } catch (e) {
+    problems.push(e instanceof Error ? e.message : String(e));
+  }
+  if (sales && sales.source === "SALES_IMAP" && sales.account.user.toLowerCase() !== user.toLowerCase()) {
+    boxes.push({
+      label: "sales",
+      account: sales.account,
+      stateKey: stateKeyFor(SNEAKER_STATE_KEY, sales),
+      listOnly: true,
+      firstRunBackfill: SNEAKER_SALES_BACKFILL,
+    });
+  }
+
+  return { boxes, problems };
+}

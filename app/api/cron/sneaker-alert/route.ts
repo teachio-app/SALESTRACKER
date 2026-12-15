@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
-import { fetchNewEmails, type MailAccount } from "@/lib/mail";
+import { fetchNewEmails } from "@/lib/mail";
+import { sneakerMailboxes, type SneakerMailbox } from "@/lib/mailAccount";
 import { parseSneakerSale, type SneakerSale } from "@/lib/parsers/sneakers";
 import { notifySneakerSale, sneakerAlertPayload } from "@/lib/discord";
-import { sneakerSaleMail } from "@/lib/mailFilter";
+import { sneakerSaleMail, sneakerSaleMailFromPlatform } from "@/lib/mailFilter";
 import { claimAlert, releaseAlert, isMissingTable } from "@/lib/alertLog";
 
 export const dynamic = "force-dynamic";
@@ -16,31 +17,18 @@ export const maxDuration = 60;
 // play — and filing one in the ticket table would quietly start counting
 // trainers in the ticket reports.
 //
-// It reads a DIFFERENT mailbox: these sales land in a Gmail account rather than
-// the Zoho catch-all, so the connection comes from its own env vars. The
-// watermark is its own too — a watermark records where ONE reader got to, and
-// two readers sharing a row consume each other's mail.
+// It reads its own Gmail (SNEAKER_IMAP_*) AND the sales inbox (SALES_IMAP_*):
+// Hypeboost's sale mail started arriving in the sales inbox, where nothing was
+// looking for it. Every inbox has its own watermark — a watermark records where
+// ONE reader got to in ONE mailbox. See sneakerMailboxes() in lib/mailAccount.
 //
 //   (none)     poll and relay — what the pinger calls
 //   ?test=1    post a sample alert, to check the webhook and the role ping
 // ─────────────────────────────────────────────────────────────
 
-const STATE_KEY = "GMAIL@sneaker-alert";
 // Parsing is cheap here (no DB round-trips, no seat matching); the mail fetch is
 // the slow part, and the run is bounded inside fetchNewEmails either way.
 const MAX_PER_RUN = 40;
-
-function account(): MailAccount | null {
-  const user = process.env.SNEAKER_IMAP_USER;
-  const pass = process.env.SNEAKER_IMAP_PASSWORD;
-  if (!user || !pass) return null;
-  return {
-    host: process.env.SNEAKER_IMAP_HOST || "imap.gmail.com",
-    port: Number(process.env.SNEAKER_IMAP_PORT || 993),
-    user,
-    pass,
-  };
-}
 
 export async function GET(req: Request) {
   try {
@@ -85,30 +73,59 @@ async function handle(req: Request) {
     });
   }
 
-  const acct = account();
-  if (!acct) {
-    return NextResponse.json(
-      { error: "SNEAKER_IMAP_USER / SNEAKER_IMAP_PASSWORD are not set." },
-      { status: 503 }
-    );
+  const { boxes, problems } = sneakerMailboxes();
+  if (!boxes.length) {
+    return NextResponse.json({ error: problems.join(" ") || "No sneaker mailbox is set." }, { status: 503 });
   }
 
-  const { emails, commit, info } = await fetchNewEmails({
-    stateKey: STATE_KEY, maxPerRun: MAX_PER_RUN, account: acct, filter: sneakerSaleMail,
-  });
+  // Shared across inboxes: the same sale forwarded into both pings once.
+  const seenThisRun = new Set<string>();
+  const results = [];
+  for (const box of boxes) results.push(await readBox(box, seenThisRun));
 
+  const bad = problems.length > 0 || results.some((r) => r.error);
+  return NextResponse.json(
+    {
+      read: results.reduce((n, r) => n + r.read, 0),
+      notified: results.reduce((n, r) => n + r.notified, 0),
+      mailboxes: results,
+      ...(problems.length ? { problems } : {}),
+    },
+    { status: bad ? 502 : 200 }
+  );
+}
+
+/** One inbox: read, alert, and move ITS watermark only if every alert went out. */
+async function readBox(box: SneakerMailbox, seenThisRun: Set<string>) {
   const stats = {
-    read: emails.length, sales: 0, notified: 0, duplicate: 0,
-    dedupe: "alert_log", platforms: [] as string[], info,
+    mailbox: box.label, read: 0, sales: 0, notified: 0, duplicate: 0,
+    dedupe: "alert_log", platforms: [] as string[], info: "", committed: false,
+    error: undefined as string | undefined,
   };
+
+  let fetched;
+  try {
+    fetched = await fetchNewEmails({
+      stateKey: box.stateKey, maxPerRun: MAX_PER_RUN, account: box.account,
+      // The sales inbox also gets every ticket sale; only the shoe platforms' own mail is ours.
+      filter: box.label === "sales" ? sneakerSaleMailFromPlatform : sneakerSaleMail,
+      listOnly: box.listOnly, firstRunBackfill: box.firstRunBackfill,
+    });
+  } catch (e) {
+    // e.g. a revoked app password. Reported per inbox, so the other one still runs.
+    const err = e as { responseText?: string; message?: string };
+    stats.error = err.responseText || err.message || String(e);
+    return stats;
+  }
+  const { emails, commit, info } = fetched;
+  stats.read = emails.length;
+  stats.info = info;
   let failed = false;
 
-  // Same memory the Seatix alerter needed, for the same reason: this module
-  // writes no rows, so without it a mail read twice pings twice. StockX in
-  // particular follows every sale with "Time to Ship your item" — filtered out
-  // by subject today, but a wording change would put the sale back in range.
-  const seenThisRun = new Set<string>();
-
+  // This module writes no rows, so without alert_log a mail read twice pings
+  // twice. StockX in particular follows every sale with "Time to Ship your
+  // item" — filtered out by subject today, but a wording change would put the
+  // sale back in range.
   for (const email of emails) {
     const sale = parseSneakerSale(email);
     if (!sale) continue; // both platforms send plenty that isn't a sale
@@ -130,6 +147,7 @@ async function handle(req: Request) {
       if (!stats.platforms.includes(sale.platform)) stats.platforms.push(sale.platform);
     } else {
       if (claim.ok) await releaseAlert("sneaker", sale.externalId);
+      seenThisRun.delete(sale.externalId);
       failed = true; // hold the watermark so the alert is retried next run
     }
   }
@@ -137,6 +155,6 @@ async function handle(req: Request) {
   // Same contract as everywhere else: the watermark advances only on a clean
   // run, so a Discord outage delays alerts instead of losing them.
   if (!failed) await commit();
-
-  return NextResponse.json({ ...stats, committed: !failed });
+  stats.committed = !failed;
+  return stats;
 }

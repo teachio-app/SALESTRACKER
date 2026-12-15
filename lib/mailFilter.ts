@@ -83,3 +83,18 @@ export function sneakerSaleMail(env: Envelope): boolean {
   if (!shouldOpen(env)) return false;
   return SNEAKER_SALE_SUBJECT.test((env.subject ?? "").trim());
 }
+
+const SNEAKER_DOMAIN = /(^|\.)(stockx\.com|hypeboost\.[a-z.]+)$/i;
+
+/**
+ * sneakerSaleMail() for the SALES inbox, which the sneaker alerter shares with
+ * the ticket readers. viagogo's "You sold tickets…" passes the subject test, and
+ * the parser would turn it down anyway — but only after its body was fetched, a
+ * slot of the run's body cap spent on every ticket sale. So here the sender has
+ * to be the sneaker platform itself. Gmail's forwarding keeps the original
+ * sender, which is how the 14.12.2026 Hypeboost sale arrived.
+ */
+export function sneakerSaleMailFromPlatform(env: Envelope): boolean {
+  const domain = senderDomain(env.from);
+  return !!domain && SNEAKER_DOMAIN.test(domain) && sneakerSaleMail(env);
+}

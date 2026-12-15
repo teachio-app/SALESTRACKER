@@ -114,6 +114,14 @@ export function advanceWatermark(rangeTop: number, highestUidSeen: number): numb
   return Math.max(rangeTop, highestUidSeen);
 }
 
+/**
+ * Where a reader with no watermark yet starts: at the top (nothing read), or
+ * `backfill` UIDs below it. Pure, for the test.
+ */
+export function firstRunStart(uidNext: number, backfill = 0): number {
+  return Math.max(0, uidNext - 1 - Math.max(0, Math.floor(backfill)));
+}
+
 async function readWatermark(key: string): Promise<Watermark | null> {
   const db = supabaseAdmin();
   const { data, error } = await db
@@ -204,6 +212,14 @@ export type FetchOptions = {
    * matching (Gmail's is word-based, not substring) is a risk with no upside.
    */
   listOnly?: boolean;
+  /**
+   * On a FIRST run, read this many of the newest UIDs instead of starting at
+   * the top. Only for a reader joining a mailbox where something it cares about
+   * may already be waiting — the sneaker alerter joining the sales inbox after a
+   * Hypeboost sale had been forwarded there. Its alert_log keeps a backfill from
+   * pinging twice for a sale it already announced from the other mailbox.
+   */
+  firstRunBackfill?: number;
 };
 
 export async function fetchNewEmails(opts: FetchOptions = {}): Promise<FetchResult> {
@@ -243,7 +259,17 @@ export async function fetchNewEmails(opts: FetchOptions = {}): Promise<FetchResu
     uidValidity = Number(box.uidValidity);
     const uidNext = Number(box.uidNext);
 
-    const mark = await readWatermark(stateKey);
+    let mark = await readWatermark(stateKey);
+    let note = "";
+
+    // A reader asked to backfill writes its starting point first, so a run that
+    // fails half-way starts from the same place again rather than from the top.
+    if (!mark && opts.firstRunBackfill) {
+      const start = firstRunStart(uidNext, opts.firstRunBackfill);
+      await writeWatermark(stateKey, uidValidity, start, true);
+      mark = { uid_validity: uidValidity, last_uid: start };
+      note = `first run; backfilled from uid ${start + 1}, `;
+    }
 
     // No watermark, or the server renumbered the mailbox → adopt the current
     // position and process nothing this run.
@@ -430,7 +456,7 @@ export async function fetchNewEmails(opts: FetchOptions = {}): Promise<FetchResu
 
     const behind = uidNext - 1 - to;
     info =
-      `uid ${from}..${to}, searched ${windowTop - from + 1}, ` +
+      note + `uid ${from}..${to}, searched ${windowTop - from + 1}, ` +
       `${candidates.length} candidate(s), ${emails.length} opened` +
       (skipped > 0 ? `, ${skipped} rejected` : "") +
       (unread > 0 ? `, ${unread} unread — HELD for retry` : "") +
