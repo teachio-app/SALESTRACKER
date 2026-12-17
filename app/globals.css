@@ -1698,3 +1698,5 @@ td.empty, .link-list .empty { border: 0; background: none; border-radius: 0; }
 .buy-fx { display: inline-flex; flex-direction: column; align-items: flex-end; line-height: 1.25; }
 .buy-orig { color: var(--text); }
 .buy-eur { color: var(--text-3); font-size: 11px; }
+
+.buy-cur { color: var(--text-3); font-size: 10.5px; }

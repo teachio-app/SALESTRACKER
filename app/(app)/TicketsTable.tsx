@@ -354,7 +354,8 @@ export default function TicketsTable({ rows, showLink = false }: { rows: Ticket[
                       <span className="buy-eur">= {t.buy_price.toFixed(2)} EUR</span>
                     </span>
                   ) : (
-                    `${t.buy_price.toFixed(2)}`
+                    // Paid in EUR: the currency says so too, so no price reads as currency-less.
+                    <>{t.buy_price.toFixed(2)} <span className="buy-cur">EUR</span></>
                   )}
                 </td>
                 <td className="nums amount-col">{t.sell_price ? t.sell_price.toFixed(2) : "—"}</td>
